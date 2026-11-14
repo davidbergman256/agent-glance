@@ -166,7 +166,7 @@ struct DictationLine: View {
                 .foregroundStyle(transcript.isEmpty ? .secondary : .primary)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Return to send · Esc to cancel")
-                .font(.system(size: 11, design: .rounded))
+                .font(Theme.status)
                 .foregroundStyle(.tertiary)
         }
         .padding(.leading, 27)

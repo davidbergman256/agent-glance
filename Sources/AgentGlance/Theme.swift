@@ -2,7 +2,7 @@ import AgentGlanceCore
 import AppKit
 import SwiftUI
 
-/// Colors and type from the approved mockup: Apple system colors at full strength, SF Pro Rounded.
+/// Colors and type: Apple system colors at full strength, SF Mono.
 enum Theme {
     static func nsColor(_ state: SessionState) -> NSColor {
         switch state {
@@ -24,9 +24,11 @@ enum Theme {
         }
     }
 
-    static let title = Font.system(size: 12.5, weight: .semibold, design: .rounded)
-    static let status = Font.system(size: 11.5, weight: .regular, design: .rounded)
-    static let heading = Font.system(size: 11, weight: .semibold, design: .rounded)
+    // SF Mono, matching Millisecond Menu Clock and Focus Bar. Half a point under
+    // the old Rounded sizes because monospaced glyphs run wider.
+    static let title = Font.system(size: 12, weight: .medium, design: .monospaced)
+    static let status = Font.system(size: 11, weight: .regular, design: .monospaced)
+    static let heading = Font.system(size: 10.5, weight: .semibold, design: .monospaced)
 
     static let rowHeight: CGFloat = 30
     static let titleMaxWidth: CGFloat = 150
