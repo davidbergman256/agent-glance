@@ -31,6 +31,13 @@ struct DeepLinksTests {
         #expect(ClaudeSessionIndex.localId(cliSessionId: "cli-111", root: root) == "local_aaa")
     }
 
+    @Test func indexReadsTitleFromDesktopRecord() {
+        let root = fixtures.appendingPathComponent("claude-code-sessions")
+        #expect(ClaudeSessionIndex.title(cliSessionId: "cli-111", root: root) == "First")
+        #expect(ClaudeSessionIndex.title(cliSessionId: "cli-222", root: root) == "Second")
+        #expect(ClaudeSessionIndex.title(cliSessionId: "cli-999", root: root) == nil)
+    }
+
     @Test func indexUnknownOrMissingRootIsNil() {
         #expect(ClaudeSessionIndex.localId(cliSessionId: "cli-999", root: fixtures.appendingPathComponent("claude-code-sessions")) == nil)
         #expect(ClaudeSessionIndex.localId(cliSessionId: "cli-111", root: fixtures.appendingPathComponent("nope")) == nil)

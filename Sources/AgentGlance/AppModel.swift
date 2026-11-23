@@ -64,7 +64,9 @@ final class AppModel {
     private func refreshTitle(_ key: SessionKey, transcriptPath: String?) {
         Task.detached(priority: .utility) {
             let title: String? = switch key.source {
-            case .claude: transcriptPath.flatMap { Titles.claude(transcriptPath: URL(fileURLWithPath: $0)) }
+            case .claude:
+                ClaudeSessionIndex.title(cliSessionId: key.id)
+                    ?? transcriptPath.flatMap { Titles.claude(transcriptPath: URL(fileURLWithPath: $0)) }
             case .codex: Titles.codex(threadId: key.id)
             }
             guard let title else { return }

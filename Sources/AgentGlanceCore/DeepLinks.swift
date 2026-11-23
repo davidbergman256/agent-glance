@@ -29,6 +29,19 @@ public enum ClaudeSessionIndex {
     /// Scans `<root>/<account>/<org>/local_*.json` for the record whose `cliSessionId` matches.
     /// Each file is only parsed when its bytes contain the id, so a scan stays cheap.
     public static func localId(cliSessionId: String, root: URL = defaultRoot) -> String? {
+        guard let (url, obj) = record(cliSessionId: cliSessionId, root: root) else { return nil }
+        return obj["sessionId"] as? String ?? url.deletingPathExtension().lastPathComponent
+    }
+
+    /// The title the Claude app shows for this session (its auto title or the user's rename).
+    /// The desktop app keeps it in the session record, not in the transcript.
+    public static func title(cliSessionId: String, root: URL = defaultRoot) -> String? {
+        guard let title = record(cliSessionId: cliSessionId, root: root)?.1["title"] as? String,
+              !title.isEmpty else { return nil }
+        return title
+    }
+
+    private static func record(cliSessionId: String, root: URL) -> (URL, [String: Any])? {
         let needle = Data(cliSessionId.utf8)
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return nil }
         for case let url as URL in walker
@@ -36,7 +49,7 @@ public enum ClaudeSessionIndex {
             guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.range(of: needle) != nil,
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   obj["cliSessionId"] as? String == cliSessionId else { continue }
-            return obj["sessionId"] as? String ?? url.deletingPathExtension().lastPathComponent
+            return (url, obj)
         }
         return nil
     }
