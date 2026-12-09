@@ -7,7 +7,7 @@ import SwiftUI
 struct SessionRow: View {
     let session: Session
     var recording = false
-    var titleMaxWidth = Theme.titleMaxWidth
+    var statusWidth = PanelMetrics.statusMaxWidth
     let onFocus: () -> Void
     let onMic: () -> Void
     var onClose: () -> Void = {}
@@ -20,14 +20,14 @@ struct SessionRow: View {
                 .font(Theme.title)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: titleMaxWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             Text(session.status)
                 .font(Theme.status)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: statusWidth, alignment: .leading)
             MicButton(recording: recording, action: onMic)
         }
         .padding(.leading, 7.5)

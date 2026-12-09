@@ -80,7 +80,7 @@ struct PanelView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         SessionRow(session: session,
                                    recording: model.dictatingKey == session.key,
-                                   titleMaxWidth: PanelMetrics.titleMaxWidth(listWidth: model.listWidth),
+                                   statusWidth: PanelMetrics.statusWidth(listWidth: Double(model.listWidth)),
                                    onFocus: { onFocus(session) },
                                    onMic: { onMic(session) },
                                    onClose: { withAnimation(Self.motion) { onClose(session) } })

@@ -12,8 +12,13 @@ struct PanelMetricsTests {
         #expect(PanelMetrics.defaultWidth == 330)
     }
 
-    @Test func titleGetsAbout45PercentOfTheWidth() {
-        #expect(PanelMetrics.titleMaxWidth(listWidth: 330) == 148.5)
-        #expect(PanelMetrics.titleMaxWidth(listWidth: 640) == 288)
+    @Test func statusColumnIsFixedOnceTheListIsWide() {
+        #expect(PanelMetrics.statusWidth(listWidth: 400) == 120)
+        #expect(PanelMetrics.statusWidth(listWidth: 640) == 120)
+    }
+
+    @Test func statusColumnShrinksInANarrowList() {
+        #expect(PanelMetrics.statusWidth(listWidth: 260) == 91)
+        #expect(PanelMetrics.statusWidth(listWidth: 280) == 98)
     }
 }
