@@ -39,7 +39,16 @@ final class SessionFocuser {
             }.value
         case .codex:
             return codexWindowMatches(session)
+        case .cloud:
+            return false  // the Claude app keeps no focus record for cloud sessions
         }
+    }
+
+    /// Cloud sessions: open in the Claude app when it is installed, else on claude.ai.
+    func openCloud(_ session: Session) {
+        let appInstalled = NSWorkspace.shared.urlForApplication(withBundleIdentifier: DeepLinks.bundleId(.cloud)) != nil
+        let url = appInstalled ? DeepLinks.url(for: session, claudeLocalId: nil) : DeepLinks.webURL(cloudId: session.key.id)
+        if let url { NSWorkspace.shared.open(url) }
     }
 
     private func claudeLocalId(_ cliSessionId: String) async -> String? {
@@ -62,7 +71,7 @@ final class SessionFocuser {
               let window else { return true }
         var title: CFTypeRef?
         AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title)
-        guard let text = title as? String, !text.isEmpty, text != "Codex", session.title != SessionStore.untitled else {
+        guard let text = title as? String, !text.isEmpty, text != "Codex", session.titleIsFinal else {
             return true
         }
         return text.localizedCaseInsensitiveContains(session.title)

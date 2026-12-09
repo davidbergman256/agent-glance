@@ -9,6 +9,7 @@ final class StatusItemController: NSObject {
     private let model: AppModel
     private weak var app: AppDelegate?
     static let maxDots = 5
+    static let cloudInfoTag = 7701
 
     init(model: AppModel, app: AppDelegate) {
         self.model = model
@@ -69,6 +70,10 @@ final class StatusItemController: NSObject {
             entry.representedObject = source.rawValue
             menu.addItem(entry)
         }
+        let cloudInfo = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        cloudInfo.isEnabled = false
+        cloudInfo.tag = Self.cloudInfoTag
+        menu.addItem(cloudInfo)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Launch at login", action: #selector(toggleLaunchAtLogin), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -87,6 +92,11 @@ final class StatusItemController: NSObject {
 
 extension StatusItemController: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if let info = menu.item(withTag: StatusItemController.cloudInfoTag) {
+            let problem = model.enabledSources.contains(.cloud) ? model.cloudProblem : nil
+            info.title = problem.map { "   \($0)" } ?? ""
+            info.isHidden = problem == nil
+        }
         for entry in menu.items {
             switch entry.action {
             case #selector(togglePanel): entry.title = app?.panelVisible == true ? "Hide panel" : "Show panel"

@@ -10,13 +10,17 @@ func event(
     tool: String? = nil,
     input: [String: Any]? = nil,
     notificationType: String? = nil,
-    message: String? = nil
+    message: String? = nil,
+    prompt: String? = nil,
+    cwd: String? = nil
 ) throws -> HookEvent {
     var payload: [String: Any] = ["hook_event_name": name, "session_id": session, "transcript_path": "/tmp/\(session).jsonl"]
     if let tool { payload["tool_name"] = tool }
     if let input { payload["tool_input"] = input }
     if let notificationType { payload["notification_type"] = notificationType }
     if let message { payload["message"] = message }
+    if let prompt { payload["prompt"] = prompt }
+    if let cwd { payload["cwd"] = cwd }
     let envelope: [String: Any] = ["source": source.rawValue, "payload": payload]
     let data = try JSONSerialization.data(withJSONObject: envelope)
     return try JSONDecoder().decode(HookEvent.self, from: data)
@@ -96,10 +100,18 @@ struct SessionStoreTests {
         #expect(store.sessions[0].status == "Done")
     }
 
-    @Test func sessionEndRemovesRow() throws {
+    @Test func sessionEndKeepsRowAndStopsWorking() throws {
         store.apply(try event("UserPromptSubmit"), now: t0)
         store.apply(try event("SessionEnd"), now: t0)
-        #expect(store.sessions.isEmpty)
+        #expect(store.sessions.count == 1)
+        #expect(store.sessions[0].state == .done)
+        #expect(store.sessions[0].status == "Ended")
+    }
+
+    @Test func sessionEndAfterDoneKeepsDone() throws {
+        store.apply(try event("Stop"), now: t0)
+        store.apply(try event("SessionEnd"), now: t0)
+        #expect(store.sessions[0].status == "Done")
     }
 
     @Test func sameIdDifferentSourceAreTwoRows() throws {
@@ -116,20 +128,27 @@ struct SessionStoreTests {
         #expect(store.sessions.count == 2)
     }
 
-    @Test func doneExpiresAfter10Minutes() throws {
-        store.apply(try event("Stop"), now: t0)
-        store.expire(now: t0.addingTimeInterval(599))
-        #expect(store.sessions.count == 1)
-        store.expire(now: t0.addingTimeInterval(601))
-        #expect(store.sessions.isEmpty)
+    @Test func rowsOnlyLeaveWhenDismissed() throws {
+        store.apply(try event("Stop", session: "a"), now: t0)
+        store.apply(try event("UserPromptSubmit", session: "b"), now: t0)
+        #expect(store.sessions.count == 2)
+        store.dismiss(SessionKey(source: .claude, id: "a"))
+        #expect(store.sessions.map(\.key.id) == ["b"])
     }
 
-    @Test func workingExpiresAfter30MinutesIdle() throws {
+    @Test func dismissedHookSessionReturnsOnNextEvent() throws {
+        store.apply(try event("Stop"), now: t0)
+        store.dismiss(SessionKey(source: .claude, id: "s1"))
         store.apply(try event("UserPromptSubmit"), now: t0)
-        store.expire(now: t0.addingTimeInterval(1799))
         #expect(store.sessions.count == 1)
-        store.expire(now: t0.addingTimeInterval(1801))
-        #expect(store.sessions.isEmpty)
+    }
+
+    @Test func everyChangeIsReported() throws {
+        var count = 0
+        store.didChange = { count += 1 }
+        store.apply(try event("UserPromptSubmit"), now: t0)
+        store.apply(try event("Stop"), now: t0)
+        #expect(count == 2)
     }
 
     @Test func statusTruncatedTo80Chars() throws {
@@ -161,11 +180,27 @@ struct SessionStoreTests {
         #expect(store.mostRecentAttention?.key.id == "b")
     }
 
-    @Test func defaultTitleBeforeLookupIsUntitled() throws {
-        store.apply(try event("UserPromptSubmit"), now: t0)
-        #expect(store.sessions[0].title == "Untitled session")
+    @Test func titleBeforeLookupIsThePrompt() throws {
+        store.apply(try event("UserPromptSubmit", prompt: "fix the login bug on the settings page please now"), now: t0)
+        #expect(store.sessions[0].title == "fix the login bug on the…")
+        #expect(!store.sessions[0].titleIsFinal)
         store.setTitle("Agent-pet installation", for: SessionKey(source: .claude, id: "s1"))
         #expect(store.sessions[0].title == "Agent-pet installation")
+        #expect(store.sessions[0].titleIsFinal)
+    }
+
+    @Test func titleWithoutPromptUsesFolderNeverUntitled() throws {
+        store.apply(try event("PreToolUse", tool: "Bash", cwd: "/Users/x/agent-glance"), now: t0)
+        #expect(store.sessions[0].title == "Session in agent-glance")
+        store.apply(try event("PreToolUse", session: "s2", tool: "Bash"), now: t0)
+        #expect(store.sessions[1].title == "New Claude Code session")
+    }
+
+    @Test func standInNeverReplacesARealTitle() throws {
+        store.apply(try event("UserPromptSubmit"), now: t0)
+        store.setTitle("Real", for: SessionKey(source: .claude, id: "s1"), final: true)
+        store.setTitle("first words", for: SessionKey(source: .claude, id: "s1"), final: false)
+        #expect(store.sessions[0].title == "Real")
     }
 
     @Test func rowsKeepFirstAppearanceOrder() throws {
@@ -213,10 +248,20 @@ struct SpikeFindingTests {
         #expect(store.sessions[0].status == "Stopped")
     }
 
-    @Test func markInterruptedIgnoresWorkingRows() throws {
+    @Test func markInterruptedStopsWorkingRows() throws {
         store.apply(try event("UserPromptSubmit"), now: t0)
         store.markInterrupted(SessionKey(source: .claude, id: "s1"), now: t0)
-        #expect(store.sessions[0].state == .working)
+        #expect(store.sessions[0].state == .done)
+        #expect(store.sessions[0].status == "Stopped")
+    }
+
+    @Test func markTurnEndedOnlyAffectsWorkingRows() throws {
+        store.apply(try event("UserPromptSubmit", session: "w"), now: t0)
+        store.apply(try event("PermissionRequest", session: "p", tool: "Bash", input: ["command": "x"]), now: t0)
+        store.markTurnEnded(SessionKey(source: .claude, id: "w"), now: t0)
+        store.markTurnEnded(SessionKey(source: .claude, id: "p"), now: t0)
+        #expect(store.sessions[0].state == .done)
+        #expect(store.sessions[1].state == .permission)
     }
 }
 
@@ -230,6 +275,22 @@ struct TranscriptSignalsTests {
             #"{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#,
         ])
         #expect(TranscriptSignals.isInterrupted(tail: t))
+    }
+
+    @Test func endTurnIsEnded() {
+        let t = tail([
+            #"{"type":"user","message":{"content":"hi"}}"#,
+            #"{"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}}"#,
+            #"{"type":"system","subtype":"stop_hook_summary"}"#,
+        ])
+        #expect(TranscriptSignals.turnState(tail: t) == .ended)
+    }
+
+    @Test func toolUseInFlightIsUnknown() {
+        let t = tail([#"{"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"Bash"}]}}"#])
+        #expect(TranscriptSignals.turnState(tail: t) == .unknown)
+        let u = tail([#"{"type":"assistant","message":{"stop_reason":"end_turn"}}"#, #"{"type":"user","message":{"content":"next"}}"#])
+        #expect(TranscriptSignals.turnState(tail: u) == .unknown)
     }
 
     @Test func pendingToolUseIsNotInterrupted() {

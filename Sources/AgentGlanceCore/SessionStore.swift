@@ -3,14 +3,23 @@ import Observation
 
 /// The live table of sessions. Every hook event replaces the session's state, so a red or
 /// yellow row can never get stuck once the agent moves on.
+///
+/// Rows are never removed on their own: only `dismiss` (the row's close button) removes one.
+/// The table is saved after every change and reloaded on launch until the Mac restarts.
 @Observable @MainActor
 public final class SessionStore {
     public private(set) var sessions: [Session] = []
+    /// Cloud sessions closed by hand, with the activity time they had. One comes back only
+    /// when it has new activity.
+    public private(set) var dismissedCloud: [String: Date] = [:]
+    /// When cloud sessions were first followed (this boot). Older cloud sessions are only
+    /// added while they actively run.
+    public private(set) var cloudSince: Date?
+    /// Grace before `cloudSince`, so a session that just finished still shows up.
+    static let cloudGrace: TimeInterval = 30 * 60
+    /// Called after every change (the app saves the table there).
+    @ObservationIgnored public var didChange: (() -> Void)?
 
-    public static let untitled = "Untitled session"
-    static let doneLifetime: TimeInterval = 10 * 60
-    static let workingIdleLimit: TimeInterval = 30 * 60
-    static let needsUserIdleLimit: TimeInterval = 4 * 60 * 60
     static let statusLimit = 80
 
     public init() {}
@@ -23,53 +32,143 @@ public final class SessionStore {
             ?? sessions.max { $0.updatedAt < $1.updatedAt }
     }
 
+    public var snapshot: Persistence.Snapshot {
+        Persistence.Snapshot(bootTime: Persistence.bootTime(), sessions: sessions, dismissedCloud: dismissedCloud,
+                             cloudSince: cloudSince)
+    }
+
+    public func restore(_ snapshot: Persistence.Snapshot) {
+        sessions = snapshot.sessions
+        dismissedCloud = snapshot.dismissedCloud
+        cloudSince = snapshot.cloudSince
+    }
+
     public func apply(_ e: HookEvent, now: Date) {
         let key = SessionKey(source: e.source, id: e.sessionId)
+        let index = sessions.firstIndex { $0.key == key }
+        if let index {
+            if let path = e.transcriptPath { sessions[index].transcriptPath = path }
+            if let cwd = e.cwd, !cwd.isEmpty { sessions[index].cwd = cwd }
+            if sessions[index].firstPrompt == nil, let prompt = Titles.promptTitle(e.prompt) {
+                sessions[index].firstPrompt = prompt
+                if !sessions[index].titleIsFinal { sessions[index].title = prompt }
+            }
+        }
         if e.name == "SessionEnd" {
-            sessions.removeAll { $0.key == key }
+            // The agent process closed (app quit, session unloaded). Keep the row; just make
+            // sure it doesn't keep claiming to work.
+            if let index, sessions[index].state != .done {
+                sessions[index].state = .done
+                sessions[index].status = "Ended"
+                sessions[index].awaitingAnswer = false
+                sessions[index].updatedAt = now
+            }
+            if index != nil { changed() }
             return
         }
-        let current = sessions.first { $0.key == key }
-        guard let next = Self.transition(e, current: current) else { return }
-        if let i = sessions.firstIndex(where: { $0.key == key }) {
+        guard let next = Self.transition(e, current: index.map { sessions[$0] }) else {
+            if index != nil { changed() }
+            return
+        }
+        if let i = index {
             sessions[i].state = next.state
             sessions[i].status = Self.truncate(next.status)
             sessions[i].awaitingAnswer = next.awaitingAnswer
             sessions[i].updatedAt = now
-            if let path = e.transcriptPath { sessions[i].transcriptPath = path }
         } else {
-            sessions.append(Session(key: key, title: Self.untitled, state: next.state, status: Self.truncate(next.status),
-                                    updatedAt: now, transcriptPath: e.transcriptPath, awaitingAnswer: next.awaitingAnswer))
+            let prompt = Titles.promptTitle(e.prompt)
+            sessions.append(Session(key: key, title: Titles.standIn(prompt: prompt, cwd: e.cwd, source: e.source),
+                                    state: next.state, status: Self.truncate(next.status), updatedAt: now,
+                                    transcriptPath: e.transcriptPath, awaitingAnswer: next.awaitingAnswer,
+                                    cwd: e.cwd, firstPrompt: prompt))
         }
+        changed()
     }
 
-    public func setTitle(_ title: String, for key: SessionKey) {
+    /// `final`: the title came from the agent app itself, so it needn't be looked up again
+    /// (it is still refreshed now and then to pick up renames).
+    public func setTitle(_ title: String, for key: SessionKey, final: Bool = true) {
         guard let i = sessions.firstIndex(where: { $0.key == key }) else { return }
-        sessions[i].title = title
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, sessions[i].title != trimmed || sessions[i].titleIsFinal != final else { return }
+        if sessions[i].titleIsFinal && !final { return }  // never replace a real title with a stand-in
+        sessions[i].title = trimmed
+        sessions[i].titleIsFinal = final
+        changed()
     }
 
     /// Called when the transcript shows the user denied a permission or stopped the turn.
     public func markInterrupted(_ key: SessionKey, now: Date) {
-        guard let i = sessions.firstIndex(where: { $0.key == key }), sessions[i].state.needsUser else { return }
+        guard let i = sessions.firstIndex(where: { $0.key == key }), sessions[i].state != .done else { return }
         sessions[i].state = .done
         sessions[i].status = "Stopped"
+        sessions[i].awaitingAnswer = false
         sessions[i].updatedAt = now
+        changed()
     }
 
+    /// Called when the transcript shows the turn finished but no `Stop` hook reached the app
+    /// (for example because it wasn't running then).
+    public func markTurnEnded(_ key: SessionKey, now: Date) {
+        guard let i = sessions.firstIndex(where: { $0.key == key }), sessions[i].state == .working,
+              !sessions[i].awaitingAnswer else { return }
+        sessions[i].state = .done
+        sessions[i].status = "Done"
+        sessions[i].updatedAt = now
+        changed()
+    }
+
+    /// The row's close button. A hook session comes back with its next event; a cloud session
+    /// when it has new activity.
     public func dismiss(_ key: SessionKey) {
-        sessions.removeAll { $0.key == key }
+        guard let i = sessions.firstIndex(where: { $0.key == key }) else { return }
+        if key.source == .cloud { dismissedCloud[key.id] = sessions[i].cloudActivity ?? sessions[i].updatedAt }
+        sessions.remove(at: i)
+        changed()
     }
 
-    public func expire(now: Date) {
-        sessions.removeAll { s in
-            let idle = now.timeIntervalSince(s.updatedAt)
-            switch s.state {
-            case .done: return idle > Self.doneLifetime
-            case .working: return idle > Self.workingIdleLimit
-            case .permission, .question: return idle > Self.needsUserIdleLimit
+    /// Merges a fresh cloud listing. A cloud session is added while it runs, or once it has
+    /// activity after cloud sessions started being followed; it then stays, like any row,
+    /// until it is closed or archived.
+    public func syncCloud(_ cloud: [CloudSession], now: Date) {
+        var dirty = false
+        if cloudSince == nil { cloudSince = now; dirty = true }
+        let since = (cloudSince ?? now).addingTimeInterval(-Self.cloudGrace)
+        for c in cloud {
+            let key = SessionKey(source: .cloud, id: c.id)
+            let index = sessions.firstIndex { $0.key == key }
+            if c.archived {
+                if let index { sessions.remove(at: index); dirty = true }
+                continue
+            }
+            if let dismissedAt = dismissedCloud[c.id] {
+                if c.lastEventAt <= dismissedAt { continue }
+                dismissedCloud[c.id] = nil
+                dirty = true
+            }
+            let status = Self.truncate(c.status)
+            if let i = index {
+                var s = sessions[i]
+                s.title = c.title
+                s.titleIsFinal = true
+                if s.state != c.state || s.status != status {
+                    s.state = c.state
+                    s.status = status
+                    s.updatedAt = now
+                }
+                s.cloudActivity = c.lastEventAt
+                if s != sessions[i] { sessions[i] = s; dirty = true }
+            } else if c.state == .working || c.state == .permission || c.lastEventAt >= since {
+                sessions.append(Session(key: key, title: c.title, state: c.state, status: status,
+                                        updatedAt: min(now, c.lastEventAt == .distantPast ? now : c.lastEventAt),
+                                        titleIsFinal: true, cloudActivity: c.lastEventAt))
+                dirty = true
             }
         }
+        if dirty { changed() }
     }
+
+    private func changed() { didChange?() }
 
     // MARK: - Event mapping
 

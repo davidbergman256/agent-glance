@@ -7,6 +7,7 @@ import SwiftUI
 struct PanelView: View {
     let model: AppModel
     var onFocus: (Session) -> Void = { _ in }
+    var onClose: (Session) -> Void = { _ in }
     var onMic: (Session?) -> Void = { _ in }
     var onSize: (CGSize) -> Void = { _ in }
     var onToggleCompact: () -> Void = {}
@@ -81,12 +82,21 @@ struct PanelView: View {
                                    recording: model.dictatingKey == session.key,
                                    titleMaxWidth: PanelMetrics.titleMaxWidth(listWidth: model.listWidth),
                                    onFocus: { onFocus(session) },
-                                   onMic: { onMic(session) })
+                                   onMic: { onMic(session) },
+                                   onClose: { withAnimation(Self.motion) { onClose(session) } })
                         if model.dictatingKey == session.key {
                             DictationLine(transcript: model.transcript)
                         }
                     }
                 }
+            }
+            if let problem = model.cloudProblem, model.store.sessions.contains(where: { $0.key.source == .cloud }) {
+                Text(problem)
+                    .font(Theme.status)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(2)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
             }
             if let notice = model.notice {
                 Text(notice)

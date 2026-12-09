@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel = FloatingPanel(content: PanelView(
             model: model,
             onFocus: { [weak self] session in self?.focus(session) },
+            onClose: { [weak self] session in self?.model.dismiss(session.key) },
             onMic: { [weak self] session in self?.dictate(into: session) },
             onSize: { [weak self] size in self?.panel?.fit(size) },
             onToggleCompact: { [weak self] in self?.setCompact(!AppSettings.compactView) }
@@ -48,10 +49,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Rows
 
+    /// Opens the session. The row stays: only its close button (or a restart) removes it.
     func focus(_ session: Session) {
+        if session.key.source == .cloud {
+            focuser.openCloud(session)
+            return
+        }
         Task {
             let verified = await focuser.focus(session)
-            if session.state == .done { model.store.dismiss(session.key) }
             if !verified { model.showNotice("Opened \(Theme.sourceName(session.key.source)), but couldn't confirm the session.") }
         }
     }
@@ -143,13 +148,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         "'\(Bundle.main.bundlePath)/Contents/MacOS/agent-glance-hook' --source \(source.rawValue)"
     }
 
-    func installer(_ source: Source) -> HookInstaller {
+    func installer(_ source: Source) -> HookInstaller? {
         let home = FileManager.default.homeDirectoryForCurrentUser
         return switch source {
         case .claude: HookInstaller(settingsURL: home.appendingPathComponent(".claude/settings.json"),
                                     command: hookCommand(.claude), events: HookInstaller.claudeEvents)
         case .codex: HookInstaller(settingsURL: home.appendingPathComponent(".codex/hooks.json"),
                                    command: hookCommand(.codex), events: HookInstaller.codexEvents)
+        case .cloud: nil
         }
     }
 
@@ -169,18 +175,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Not now")
             NSApp.activate()
             if alert.runModal() != .alertFirstButtonReturn {
-                for source in Source.allCases { setSource(source, enabled: false) }
+                for source in Source.allCases where source.usesHooks { setSource(source, enabled: false) }
                 return
             }
         }
-        for source in Source.allCases where model.enabledSources.contains(source) {
+        for source in Source.allCases where source.usesHooks && model.enabledSources.contains(source) {
             setSource(source, enabled: true)
         }
     }
 
     func setSource(_ source: Source, enabled: Bool) {
+        guard let installer = installer(source) else {
+            AppSettings.setEnabled(source, enabled)
+            if enabled { model.enabledSources.insert(source) } else { model.enabledSources.remove(source) }
+            model.setCloud(enabled: enabled)
+            return
+        }
         do {
-            let installer = installer(source)
             if enabled { if !installer.isInstalled() { try installer.install() } } else { try installer.uninstall() }
             AppSettings.setEnabled(source, enabled)
             if enabled { model.enabledSources.insert(source) } else { model.enabledSources.remove(source) }

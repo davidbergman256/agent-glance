@@ -1,8 +1,12 @@
 import Foundation
 
-/// Which desktop app a session belongs to.
+/// Where a session runs. `claude` and `codex` report through hooks; `cloud` (Claude Code
+/// sessions running on Anthropic's servers) is polled from the Claude Code API.
 public enum Source: String, Codable, Sendable, CaseIterable {
-    case claude, codex
+    case claude, codex, cloud
+
+    /// Sources fed by hooks installed into the agent's settings file.
+    public var usesHooks: Bool { self != .cloud }
 }
 
 /// Any JSON value, used for free-form hook fields such as `tool_input`.
@@ -36,12 +40,15 @@ public struct HookEvent: Decodable, Sendable {
     public let toolInput: [String: JSONValue]?
     public let notificationType: String?
     public let message: String?
+    public let cwd: String?
+    /// The prompt text, on `UserPromptSubmit`.
+    public let prompt: String?
 
     private enum EnvelopeKeys: String, CodingKey { case source, payload }
     private enum PayloadKeys: String, CodingKey {
         case name = "hook_event_name", sessionId = "session_id", transcriptPath = "transcript_path"
         case toolName = "tool_name", toolInput = "tool_input"
-        case notificationType = "notification_type", message
+        case notificationType = "notification_type", message, cwd, prompt
     }
 
     public init(from decoder: Decoder) throws {
@@ -55,5 +62,7 @@ public struct HookEvent: Decodable, Sendable {
         toolInput = try? p.decodeIfPresent([String: JSONValue].self, forKey: .toolInput)
         notificationType = try p.decodeIfPresent(String.self, forKey: .notificationType)
         message = try p.decodeIfPresent(String.self, forKey: .message)
+        cwd = try? p.decodeIfPresent(String.self, forKey: .cwd)
+        prompt = try? p.decodeIfPresent(String.self, forKey: .prompt)
     }
 }

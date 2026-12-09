@@ -25,10 +25,36 @@ public enum Titles {
         let head = (try? handle.read(upToCount: headBytes)) ?? Data()
         for line in lines(head) {
             guard let obj = json(line), obj["type"] as? String == "user",
-                  let text = userText(obj), !text.hasPrefix("<") else { continue }
-            return firstWords(text)
+                  let text = userText(obj).flatMap(promptTitle) else { continue }
+            return text
         }
         return nil
+    }
+
+    /// A short title from a prompt: system blocks removed, first few words. Nil when nothing
+    /// a person typed is left.
+    public static func promptTitle(_ prompt: String?) -> String? {
+        guard var text = prompt else { return nil }
+        if let tags = try? Regex(#"<([a-zA-Z_-]+)[^>]*>[\s\S]*?</\1>"#) {
+            text = text.replacing(tags, with: " ")
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !text.hasPrefix("<"), !text.hasPrefix("[Request interrupted") else { return nil }
+        return firstWords(text)
+    }
+
+    /// What a row shows until the agent app's own title is known: never a bare "Untitled".
+    public static func standIn(prompt: String?, cwd: String?, source: Source) -> String {
+        if let prompt { return prompt }
+        if let cwd, !cwd.isEmpty {
+            let folder = URL(fileURLWithPath: cwd).lastPathComponent
+            if !folder.isEmpty, folder != "/", !folder.hasPrefix("scratch-") { return "Session in \(folder)" }
+        }
+        return switch source {
+        case .claude: "New Claude Code session"
+        case .codex: "New Codex session"
+        case .cloud: "Cloud session"
+        }
     }
 
     /// The latest `thread_name` for a Codex thread in `~/.codex/session_index.jsonl`.
@@ -56,11 +82,13 @@ public enum Titles {
         (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
     }
 
+    /// The first text a person typed in a user entry (system blocks and tool results skipped).
     static func userText(_ obj: [String: Any]) -> String? {
         guard let message = obj["message"] as? [String: Any] else { return nil }
         if let s = message["content"] as? String { return s }
         let parts = message["content"] as? [[String: Any]] ?? []
-        return parts.first { $0["type"] as? String == "text" }?["text"] as? String
+        let texts = parts.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }
+        return texts.first { promptTitle($0) != nil } ?? texts.first
     }
 
     static func firstWords(_ text: String) -> String {

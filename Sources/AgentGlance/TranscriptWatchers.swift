@@ -1,15 +1,15 @@
 import AgentGlanceCore
 import Foundation
 
-/// Watches a Claude transcript only while its row is red or yellow, to catch a denied permission
-/// (no hook fires for that). Uses kqueue file events, so it costs nothing until the file changes.
+/// Watches a Claude transcript while its row is working, red or yellow, to catch a denied
+/// permission or a turn stopped with Esc (no hook fires for either). Uses kqueue file events, so it costs nothing until the file changes.
 @MainActor
 final class TranscriptWatchers {
     private var sources: [SessionKey: DispatchSourceFileSystemObject] = [:]
 
     func sync(_ sessions: [Session], onInterrupted: @escaping @MainActor (SessionKey) -> Void) {
         let wanted = Dictionary(uniqueKeysWithValues: sessions.compactMap { s -> (SessionKey, String)? in
-            guard s.key.source == .claude, s.state.needsUser, let path = s.transcriptPath else { return nil }
+            guard s.key.source == .claude, s.state != .done, let path = s.transcriptPath else { return nil }
             return (s.key, path)
         })
         for key in sources.keys where wanted[key] == nil {

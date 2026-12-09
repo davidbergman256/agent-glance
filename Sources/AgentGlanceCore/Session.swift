@@ -1,13 +1,13 @@
 import Foundation
 
-public enum SessionState: Sendable, Equatable {
+public enum SessionState: String, Sendable, Equatable, Codable {
     case working, permission, question, done
 
     /// Red and yellow rows: the session is blocked on the user.
     public var needsUser: Bool { self == .permission || self == .question }
 }
 
-public struct SessionKey: Hashable, Sendable {
+public struct SessionKey: Hashable, Sendable, Codable {
     public let source: Source
     public let id: String
     public init(source: Source, id: String) {
@@ -16,7 +16,7 @@ public struct SessionKey: Hashable, Sendable {
     }
 }
 
-public struct Session: Identifiable, Sendable, Equatable {
+public struct Session: Identifiable, Sendable, Equatable, Codable {
     public var key: SessionKey
     public var title: String
     public var state: SessionState
@@ -26,6 +26,31 @@ public struct Session: Identifiable, Sendable, Equatable {
     /// Codex's async question tool returns at once and the turn ends while the card still
     /// waits; this keeps the row yellow until the next prompt.
     public var awaitingAnswer = false
+    /// Working folder, used for a stand-in title until the app's own title is known.
+    public var cwd: String?
+    /// The first prompt the hooks saw, used for a stand-in title.
+    public var firstPrompt: String?
+    /// True once the title came from the agent app itself (its session record or index), so
+    /// lookups can stop retrying. Stand-in titles keep this false.
+    public var titleIsFinal = false
+    /// Cloud sessions: when the server last saw activity.
+    public var cloudActivity: Date?
 
     public var id: SessionKey { key }
+
+    public init(key: SessionKey, title: String, state: SessionState, status: String, updatedAt: Date,
+                transcriptPath: String? = nil, awaitingAnswer: Bool = false, cwd: String? = nil,
+                firstPrompt: String? = nil, titleIsFinal: Bool = false, cloudActivity: Date? = nil) {
+        self.key = key
+        self.title = title
+        self.state = state
+        self.status = status
+        self.updatedAt = updatedAt
+        self.transcriptPath = transcriptPath
+        self.awaitingAnswer = awaitingAnswer
+        self.cwd = cwd
+        self.firstPrompt = firstPrompt
+        self.titleIsFinal = titleIsFinal
+        self.cloudActivity = cloudActivity
+    }
 }

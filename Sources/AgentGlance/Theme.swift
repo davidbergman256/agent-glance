@@ -43,6 +43,7 @@ enum Theme {
         switch source {
         case .claude: "Claude Code"
         case .codex: "Codex"
+        case .cloud: "Claude Code · Cloud"
         }
     }
 }
