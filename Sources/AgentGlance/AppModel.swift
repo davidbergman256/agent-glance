@@ -28,6 +28,13 @@ final class AppModel {
     @ObservationIgnored private let cloud = CloudPoller()
     @ObservationIgnored private var titleLookups: [SessionKey: Date] = [:]
     @ObservationIgnored private var ticks = 0
+    @ObservationIgnored private var titleWatch: FileWatch?
+    /// Transcript size and date at the last turn check, so an unchanged file isn't re-read.
+    @ObservationIgnored private var checkedTranscripts: [SessionKey: (Date, UInt64)] = [:]
+    /// The sweep's period, and how quiet a working session must be before its transcript is
+    /// read to see whether the turn ended without a `Stop` hook reaching the app.
+    static let sweepInterval: TimeInterval = 2
+    static let quietBeforeCheck: TimeInterval = 1.5
 
     func start() {
         if let saved = Persistence.load() { store.restore(saved) }
@@ -41,16 +48,23 @@ final class AppModel {
         }
         cloud.onProblem = { [weak self] problem in self?.cloudProblem = problem }
         if enabledSources.contains(.cloud) { cloud.start() }
-        let timer = Timer(timeInterval: 20, repeats: true) { [weak self] _ in
+        // Titles change in the Claude app's session records and Codex's index: react to those
+        // files changing instead of polling.
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        titleWatch = FileWatch(paths: [ClaudeSessionIndex.defaultRoot.path, home.appendingPathComponent(".codex/session_index.jsonl").path]) { [weak self] in
+            self?.refreshTitlesNow()
+        }
+        let timer = Timer(timeInterval: Self.sweepInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.maintain() }
         }
-        timer.tolerance = 5
+        timer.tolerance = 0.3
         RunLoop.main.add(timer, forMode: .common)
         maintenanceTimer = timer
         maintain()
     }
 
     func stop() {
+        titleWatch?.stop()
         server?.stop()
         cloud.stop()
         saveTask?.cancel()
@@ -132,32 +146,65 @@ final class AppModel {
         }
     }
 
-    /// Every 20 s: keep the socket alive, finish titles, and catch turns that ended or were
-    /// stopped without a hook reaching the app (Esc, a denied permission, or the app wasn't
-    /// running at the time).
+    /// A title source changed on disk: re-read titles of every hook session (each lookup reads
+    /// one cached record file).
+    private var titleRefreshPending = false
+    private func refreshTitlesNow() {
+        guard !titleRefreshPending else { return }
+        titleRefreshPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.titleRefreshPending = false
+                for s in self.store.sessions where s.key.source != .cloud {
+                    self.refreshTitle(s.key, transcriptPath: s.transcriptPath, throttle: false)
+                }
+            }
+        }
+    }
+
+    /// Every 2 s: keep the socket alive, and catch turns that ended or were stopped without a
+    /// hook reaching the app (Esc, a denied permission, or the app wasn't running at the time).
+    /// Every minute it also re-reads unfinished titles, in case a file event was missed.
     private func maintain() {
         ticks += 1
         if !FileManager.default.fileExists(atPath: Paths.socket.path) { startServer() }
-        let everyFewMinutes = ticks % 15 == 1
-        for s in store.sessions where s.key.source != .cloud && (!s.titleIsFinal || everyFewMinutes) {
-            refreshTitle(s.key, transcriptPath: s.transcriptPath, throttle: false)
+        if ticks % 30 == 1 {
+            for s in store.sessions where s.key.source != .cloud && !s.titleIsFinal {
+                refreshTitle(s.key, transcriptPath: s.transcriptPath, throttle: false)
+            }
         }
+        let now = Date()
         let candidates = store.sessions.filter {
             $0.key.source == .claude && $0.state != .done && $0.transcriptPath != nil
-                && Date().timeIntervalSince($0.updatedAt) > 20
+                && now.timeIntervalSince($0.updatedAt) > Self.quietBeforeCheck
         }
+        let live = Set(candidates.map(\.key))
+        checkedTranscripts = checkedTranscripts.filter { live.contains($0.key) }
         guard !candidates.isEmpty else { syncWatchers(); return }
+        let checked = checkedTranscripts
+        let quiet = Self.quietBeforeCheck
         Task.detached(priority: .utility) {
             var verdicts: [(SessionKey, TranscriptSignals.TurnState)] = []
+            var seen: [SessionKey: (Date, UInt64)] = [:]
             for s in candidates {
                 guard let path = s.transcriptPath,
-                      let modified = TranscriptSignals.modified(path), Date().timeIntervalSince(modified) > 10,
-                      let tail = TranscriptSignals.readTail(URL(fileURLWithPath: path), bytes: TranscriptSignals.reconcileTailBytes)
+                      let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+                      let modified = attrs[.modificationDate] as? Date,
+                      let size = (attrs[.size] as? NSNumber)?.uint64Value,
+                      Date().timeIntervalSince(modified) > quiet,
+                      // Written after the last hook event: an older end-of-turn belongs to the
+                      // previous turn, not this one.
+                      modified > s.updatedAt else { continue }
+                seen[s.key] = (modified, size)
+                if let prev = checked[s.key], prev.0 == modified, prev.1 == size { continue }  // unchanged
+                guard let tail = TranscriptSignals.readTail(URL(fileURLWithPath: path), bytes: TranscriptSignals.reconcileTailBytes)
                 else { continue }
                 verdicts.append((s.key, TranscriptSignals.turnState(tail: tail)))
             }
             await MainActor.run { [weak self] in
                 guard let self else { return }
+                self.checkedTranscripts.merge(seen) { _, new in new }
                 for (key, verdict) in verdicts {
                     switch verdict {
                     case .ended: self.store.markTurnEnded(key, now: Date())

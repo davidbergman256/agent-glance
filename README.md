@@ -21,8 +21,8 @@ User must: click **Connect** on first launch; approve Codex's one-time hook-trus
 - Hooks: entries whose command contains `agent-glance-hook` in `~/.claude/settings.json` and `~/.codex/hooks.json`. Nothing else in those files is touched; first install saves `<file>.agentglance-bak`.
 - The hook command is an absolute path into the app bundle. After moving the app, toggle each source off/on in the menu.
 - Hook → app via `~/Library/Application Support/AgentGlance/events.sock`. Hook prints nothing, always exits 0.
-- Rows are saved to `~/Library/Application Support/AgentGlance/sessions.json` and reloaded on launch; the file is ignored once the Mac's boot time changes. Every 20 s the app re-reads transcripts of working rows to catch turns that ended or were stopped (Esc, denied permission) without a hook reaching it.
-- Cloud sessions: polled from `GET api.anthropic.com/v1/code/sessions` with the `claude` CLI's saved login (keychain item `Claude Code-credentials`, read through `security`, never written). When it has expired the app runs `claude mcp list`, which makes the CLI renew it. Shown once they run or have activity after cloud following started; archiving a session removes its row.
+- Rows are saved to `~/Library/Application Support/AgentGlance/sessions.json` and reloaded on launch; the file is ignored once the Mac's boot time changes. Every 2 s the app re-reads changed transcripts of quiet working rows to catch turns that ended or were stopped (Esc, denied permission) without a hook reaching it. Titles and renames are picked up through FSEvents on the Claude app's session records and Codex's `session_index.jsonl`.
+- Cloud sessions: polled every 1 s while one works (3 s otherwise, backing off on errors) from `GET api.anthropic.com/v1/code/sessions` with the `claude` CLI's saved login (keychain item `Claude Code-credentials`, read through `security`, never written). When it has expired the app runs `claude mcp list`, which makes the CLI renew it. Shown once they run or have activity after cloud following started; archiving a session removes its row.
 - Tested app behaviour: `docs/spike-findings.md`.
 
 ## Uninstall

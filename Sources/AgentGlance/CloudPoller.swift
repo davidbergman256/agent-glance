@@ -2,7 +2,9 @@ import AgentGlanceCore
 import Foundation
 
 /// Follows Claude Code sessions running in the cloud (claude.ai/code, the Claude app's cloud
-/// sessions) by listing them from the Claude Code API every few seconds.
+/// sessions) by listing them from the Claude Code API: every second while one is working or
+/// waiting, every 3 s otherwise (one request is ~140 ms and ~20 KB). Failures back off up to a
+/// minute, and a 429's Retry-After is honored.
 ///
 /// It signs in with the `claude` command-line tool's own saved login (keychain item
 /// "Claude Code-credentials"), read-only. When that login has expired it asks the CLI to
@@ -17,8 +19,11 @@ final class CloudPoller {
     var onSessions: ([CloudSession]) -> Void = { _ in }
     var onProblem: (String?) -> Void = { _ in }
 
-    static let busyInterval: Duration = .seconds(8)
-    static let idleInterval: Duration = .seconds(30)
+    static let busyInterval: TimeInterval = 1
+    static let idleInterval: TimeInterval = 3
+    static let maxBackoff: TimeInterval = 60
+    private var failures = 0
+    private var retryAfter: TimeInterval?
 
     var isRunning: Bool { loop != nil }
 
@@ -28,7 +33,7 @@ final class CloudPoller {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.pollOnce()
-                try? await Task.sleep(for: self.busy() ? Self.busyInterval : Self.idleInterval)
+                try? await Task.sleep(for: .seconds(self.nextDelay()))
             }
         }
     }
@@ -42,17 +47,29 @@ final class CloudPoller {
     func pollOnce() async {
         switch await client.list() {
         case .success(let sessions):
+            failures = 0
+            retryAfter = nil
             onProblem(nil)
             onSessions(sessions)
         case .failure(let problem):
             // Keep the rows as they are; just say why they may be stale.
+            failures += 1
+            retryAfter = problem.retryAfter
             onProblem(problem.message)
         }
+    }
+
+    private func nextDelay() -> TimeInterval {
+        let base = busy() ? Self.busyInterval : Self.idleInterval
+        guard failures > 0 else { return base }
+        let backoff = min(Self.maxBackoff, Self.idleInterval * pow(2, Double(min(failures, 6) - 1)))
+        return max(backoff, retryAfter ?? 0)
     }
 }
 
 struct CloudProblem: Error {
     let message: String
+    var retryAfter: TimeInterval?
 }
 
 actor CloudClient {
@@ -90,10 +107,11 @@ actor CloudClient {
         case .success(let rows): return .success(rows)
         case .failure(.unauthorized): return .failure(CloudProblem(message: "Cloud: the claude CLI login expired; run `claude` once"))
         case .failure(.other(let text)): return .failure(CloudProblem(message: "Cloud: \(text)"))
+        case .failure(.rateLimited(let after)): return .failure(CloudProblem(message: "Cloud: rate limited, retrying", retryAfter: after))
         }
     }
 
-    private enum FetchError: Error { case unauthorized, other(String) }
+    private enum FetchError: Error { case unauthorized, rateLimited(TimeInterval?), other(String) }
 
     private func fetch(token: String, org: String) async -> Result<[CloudSession], FetchError> {
         var request = URLRequest(url: CloudSessions.listURL)
@@ -105,6 +123,10 @@ actor CloudClient {
             let (data, response) = try await session.data(for: request)
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             if code == 401 || code == 403 { return .failure(.unauthorized) }
+            if code == 429 {
+                let after = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+                return .failure(.rateLimited(after))
+            }
             guard code == 200, let rows = CloudSessions.parse(data) else { return .failure(.other("HTTP \(code)")) }
             return .success(rows)
         } catch {
