@@ -13,4 +13,14 @@ final class BackgroundScans: @unchecked Sendable {
         lock.withLock { scans[key] = (path, scan) }
         return scan
     }
+
+    private var processes: (at: Date, starts: [String: Date])?
+    /// Session process start times, re-read at most every 4 s: they only change when a
+    /// session's process starts or exits, and a stale answer just delays that by seconds.
+    func processStarts(now: Date = Date()) -> [String: Date] {
+        if let p = lock.withLock({ processes }), now.timeIntervalSince(p.at) < 4 { return p.starts }
+        let starts = SessionProcesses.startTimes()
+        lock.withLock { processes = (now, starts) }
+        return starts
+    }
 }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Background work a Claude Code session started and hasn't heard back from: `Bash` with
@@ -94,33 +95,62 @@ public enum BackgroundTasks {
 /// When each Claude Code session's process started, keyed by session id (found as
 /// `--resume=<id>` or `--session-id=<id>` in the process arguments).
 public enum SessionProcesses {
-    public static func startTimes(now: Date = Date()) -> [String: Date] {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/ps")
-        p.arguments = ["-axww", "-o", "etime=,command="]
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return [:] }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return parse(String(decoding: data, as: UTF8.self), now: now)
+    /// Reads the process table directly (no `ps`): only processes named `claude` have their
+    /// arguments read.
+    public static func startTimes(processName: String = "claude") -> [String: Date] {
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return [:] }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
+        let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        guard n > 0 else { return [:] }
+        var out: [String: Date] = [:]
+        var name = [CChar](repeating: 0, count: 64)
+        for pid in pids.prefix(Int(n)) where pid > 0 {
+            guard proc_name(pid, &name, UInt32(name.count)) > 0,
+                  String(cString: name) == processName,
+                  let args = arguments(pid), let id = sessionId(inArguments: args) else { continue }
+            var info = proc_bsdinfo()
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 else { continue }
+            let start = Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec) + TimeInterval(info.pbi_start_tvusec) / 1e6)
+            out[id] = max(out[id] ?? .distantPast, start)  // newest process for the id
+        }
+        return out
     }
 
+    /// The raw argument area of a process (`KERN_PROCARGS2`).
+    static func arguments(_ pid: pid_t) -> Data? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buf = Data(count: size)
+        let ok = buf.withUnsafeMutableBytes { sysctl(&mib, 3, $0.baseAddress, &size, nil, 0) } == 0
+        return ok ? buf.prefix(size) : nil
+    }
+
+    static let flags = ["--resume=", "--session-id=", "--resume\0", "--session-id\0"].map { Data($0.utf8) }
+
+    /// The session id after `--resume`/`--session-id` (as `--flag=<id>` or `--flag <id>`).
+    public static func sessionId(inArguments args: Data) -> String? {
+        for flag in flags {
+            guard let r = args.range(of: flag) else { continue }
+            let idBytes = args[r.upperBound...].prefix(36)
+            guard idBytes.count == 36, let id = String(data: idBytes, encoding: .utf8),
+                  UUID(uuidString: id) != nil else { continue }
+            return id.lowercased()
+        }
+        return nil
+    }
+
+    /// For `ps -o etime=,command=` output (kept for tests and debugging).
     public static func parse(_ ps: String, now: Date) -> [String: Date] {
         var out: [String: Date] = [:]
         for line in ps.split(separator: "\n") {
             let trimmed = line.drop { $0 == " " }
             guard let space = trimmed.firstIndex(of: " "),
                   let elapsed = seconds(etime: String(trimmed[..<space])) else { continue }
-            let command = trimmed[space...]
-            for flag in ["--resume=", "--session-id=", "--resume ", "--session-id "] {
-                guard let r = command.range(of: flag) else { continue }
-                let id = String(command[r.upperBound...].prefix(36))
-                guard id.count == 36 else { continue }
-                let start = now.addingTimeInterval(-elapsed)
-                out[id] = max(out[id] ?? .distantPast, start)  // newest process for the id
-            }
+            let args = Data(trimmed[space...].replacingOccurrences(of: " ", with: "\0").utf8)
+            guard let id = sessionId(inArguments: args) else { continue }
+            out[id] = max(out[id] ?? .distantPast, now.addingTimeInterval(-elapsed))
         }
         return out
     }

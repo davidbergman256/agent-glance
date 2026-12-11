@@ -110,6 +110,11 @@ public enum ClaudeSessionIndex {
         return obj
     }
 
+    /// The record file already found for this session, if any (no disk access).
+    public static func knownRecordPath(cliSessionId: String, root: URL = defaultRoot) -> String? {
+        cache.get(root.path + "|" + cliSessionId)?.standardizedFileURL.path
+    }
+
     private static func record(cliSessionId: String, root: URL) -> (URL, [String: Any])? {
         let cacheKey = root.path + "|" + cliSessionId
         if let url = cache.get(cacheKey) {

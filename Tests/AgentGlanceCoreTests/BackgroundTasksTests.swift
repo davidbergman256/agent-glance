@@ -69,6 +69,21 @@ struct BackgroundTasksTests {
         #expect(BackgroundTasks.running(scan, processStartedAt: launchTime.addingTimeInterval(600)) == 0)
     }
 
+    @Test func findsALiveProcessBySessionId() throws {
+        let id = UUID().uuidString.lowercased()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = ["-c", "sleep 30; true", "claude", "--output-format", "stream-json", "--resume=\(id)"]
+        try p.run()
+        defer { if p.isRunning { p.terminate() } }
+        Thread.sleep(forTimeInterval: 0.2)
+        let start = try #require(SessionProcesses.startTimes(processName: "bash")[id])
+        #expect(abs(start.timeIntervalSinceNow) < 10)
+        #expect(SessionProcesses.startTimes()[id] == nil)  // not a process named claude
+        p.terminate(); p.waitUntilExit()
+        #expect(SessionProcesses.startTimes(processName: "bash")[id] == nil)
+    }
+
     @Test func psParsing() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let ps = """

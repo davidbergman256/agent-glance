@@ -53,8 +53,8 @@ final class AppModel {
         // Titles change in the Claude app's session records and Codex's index: react to those
         // files changing instead of polling.
         let home = FileManager.default.homeDirectoryForCurrentUser
-        titleWatch = FileWatch(paths: [ClaudeSessionIndex.defaultRoot.path, home.appendingPathComponent(".codex/session_index.jsonl").path]) { [weak self] in
-            self?.refreshTitlesNow()
+        titleWatch = FileWatch(paths: [ClaudeSessionIndex.defaultRoot.path, home.appendingPathComponent(".codex/session_index.jsonl").path]) { [weak self] changed in
+            self?.titleSourcesChanged(changed)
         }
         let timer = Timer(timeInterval: Self.sweepInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.maintain() }
@@ -152,21 +152,47 @@ final class AppModel {
         }
     }
 
-    /// A title source changed on disk: re-read titles of every hook session (each lookup reads
-    /// one cached record file).
-    private var titleRefreshPending = false
-    private func refreshTitlesNow() {
-        guard !titleRefreshPending else { return }
-        titleRefreshPending = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.titleRefreshPending = false
-                for s in self.store.sessions where s.key.source != .cloud {
-                    self.refreshTitle(s.key, transcriptPath: s.transcriptPath, throttle: false)
-                }
+    /// Files changed among the title sources: re-read only the rows they belong to. The
+    /// Claude app rewrites a session's record (often 500 KB) many times a second while it
+    /// works, so a row is re-read at most every 0.25 s.
+    private func titleSourcesChanged(_ paths: [String]) {
+        let names = Set(paths.map { (($0 as NSString).lastPathComponent as NSString).replacingOccurrences(of: ".tmp", with: "") })
+        let codexChanged = names.contains("session_index.jsonl")
+        let unknownRecord = names.contains { name in
+            name.hasPrefix("local_") && !store.sessions.contains {
+                ClaudeSessionIndex.knownRecordPath(cliSessionId: $0.key.id).map { ($0 as NSString).lastPathComponent } == name
             }
         }
+        for s in store.sessions {
+            switch s.key.source {
+            case .codex where codexChanged:
+                scheduleRefresh(s.key)
+            case .claude:
+                if let known = ClaudeSessionIndex.knownRecordPath(cliSessionId: s.key.id) {
+                    if names.contains((known as NSString).lastPathComponent) { scheduleRefresh(s.key) }
+                } else if unknownRecord {
+                    scheduleRefresh(s.key)  // its record may be the new file
+                }
+            default: break
+            }
+        }
+    }
+
+    private var refreshQueued: Set<SessionKey> = []
+    private func scheduleRefresh(_ key: SessionKey) {
+        guard refreshQueued.insert(key).inserted else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.refreshQueued.remove(key) != nil,
+                      let s = self.store.sessions.first(where: { $0.key == key }) else { return }
+                self.refreshTitle(key, transcriptPath: s.transcriptPath, throttle: false)
+            }
+        }
+    }
+
+    /// Re-reads every hook session's title and app state (on launch).
+    private func refreshTitlesNow() {
+        for s in store.sessions where s.key.source != .cloud { scheduleRefresh(s.key) }
     }
 
     /// Background commands and async subagents that outlive a turn keep the row working.
@@ -188,7 +214,7 @@ final class AppModel {
                 if !scan.running.isEmpty { launched.append((key, scan)) } else if inBackground { flagged.append(key) }
             }
             // Only ask `ps` which session processes are alive when some task looks unfinished.
-            let starts = launched.isEmpty ? [:] : SessionProcesses.startTimes()
+            let starts = launched.isEmpty ? [:] : scans.processStarts()
             let counts = launched.map { ($0.0, BackgroundTasks.running($0.1, processStartedAt: starts[$0.0.id])) }
                 + flagged.map { ($0, 0) }
             await MainActor.run { [weak self] in
