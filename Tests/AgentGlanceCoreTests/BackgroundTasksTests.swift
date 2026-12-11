@@ -1,0 +1,128 @@
+import Foundation
+import Testing
+@testable import AgentGlanceCore
+
+struct BackgroundTasksTests {
+    func line(_ obj: [String: Any]) -> String {
+        String(decoding: try! JSONSerialization.data(withJSONObject: obj), as: UTF8.self)
+    }
+    func bash(_ id: String, at t: String = "2026-12-11T14:45:00.000Z") -> String {
+        line(["type": "user", "timestamp": t, "toolUseResult": ["stdout": "", "backgroundTaskId": id]])
+    }
+    func agent(_ id: String) -> String {
+        line(["type": "user", "timestamp": "2026-12-11T14:45:00.000Z",
+              "toolUseResult": ["isAsync": true, "status": "async_launched", "agentId": id]])
+    }
+    func notice(_ id: String, _ status: String = "completed") -> String {
+        line(["type": "queue-operation", "content": "<task-notification>\n<task-id>\(id)</task-id>\n<status>\(status)</status>"])
+    }
+    func file(_ lines: [String]) throws -> String {
+        let path = NSTemporaryDirectory() + "bg-\(UUID().uuidString).jsonl"
+        try (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        return path
+    }
+    let launchTime = BackgroundTasks.parseDate("2026-12-11T14:45:00.000Z")!
+
+    @Test func launchesWithoutNoticeAreRunning() throws {
+        var scan = BackgroundTasks.Scan()
+        BackgroundTasks.update(&scan, path: try file([bash("b1"), agent("a1"), bash("b2"), notice("b2")]))
+        #expect(Set(scan.running.keys) == ["b1", "a1"])
+        #expect(BackgroundTasks.running(scan, processStartedAt: launchTime.addingTimeInterval(-60)) == 2)
+    }
+
+    @Test func failedAndStoppedTasksCountAsFinished() throws {
+        var scan = BackgroundTasks.Scan()
+        BackgroundTasks.update(&scan, path: try file([bash("b1"), agent("a1"), notice("b1", "failed"), notice("a1", "stopped")]))
+        #expect(scan.running.isEmpty)
+    }
+
+    @Test func idsQuotedInPrintedTextAreIgnored() throws {
+        var scan = BackgroundTasks.Scan()
+        let printed = line(["type": "user", "toolUseResult": ["stdout": #"{"backgroundTaskId": "zzz"}"#]])
+        let assistantText = line(["type": "assistant", "message": ["content": [["type": "text", "text": #""backgroundTaskId":"yyy""#]]]])
+        BackgroundTasks.update(&scan, path: try file([printed, assistantText]))
+        #expect(scan.running.isEmpty)
+    }
+
+    @Test func readsOnlyAppendedLinesAndWaitsForCompleteOnes() throws {
+        let path = try file([bash("b1")])
+        var scan = BackgroundTasks.Scan()
+        BackgroundTasks.update(&scan, path: path)
+        #expect(scan.running.count == 1)
+        let h = FileHandle(forWritingAtPath: path)!
+        h.seekToEndOfFile()
+        let half = notice("b1")
+        h.write(Data(half.prefix(20).utf8))
+        BackgroundTasks.update(&scan, path: path)
+        #expect(scan.running.count == 1)
+        h.write(Data((half.dropFirst(20) + "\n").utf8))
+        try h.close()
+        BackgroundTasks.update(&scan, path: path)
+        #expect(scan.running.isEmpty)
+    }
+
+    @Test func noLiveProcessOrAnOlderLaunchMeansNotRunning() throws {
+        var scan = BackgroundTasks.Scan()
+        BackgroundTasks.update(&scan, path: try file([bash("b1")]))
+        #expect(BackgroundTasks.running(scan, processStartedAt: nil) == 0)
+        // The process restarted after the launch: the task died with the old one.
+        #expect(BackgroundTasks.running(scan, processStartedAt: launchTime.addingTimeInterval(600)) == 0)
+    }
+
+    @Test func psParsing() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let ps = """
+          13:03:17 /x/claude --output-format stream-json --resume=4d2676a3-d2ef-4fb1-9ace-51c86be6c14b --model=x
+        1-02:00:05 /x/claude --session-id 565b2962-feb9-4922-9a0b-faf4223f072d
+             00:07 /bin/zsh -c something
+        """
+        let t = SessionProcesses.parse(ps, now: now)
+        #expect(t["4d2676a3-d2ef-4fb1-9ace-51c86be6c14b"] == now.addingTimeInterval(-(13 * 3600 + 3 * 60 + 17)))
+        #expect(t["565b2962-feb9-4922-9a0b-faf4223f072d"] == now.addingTimeInterval(-(86400 + 7200 + 5)))
+        #expect(t.count == 2)
+    }
+}
+
+@MainActor
+struct BackgroundStoreTests {
+    let store = SessionStore()
+    let key = SessionKey(source: .claude, id: "s1")
+
+    @Test func finishedTurnWithBackgroundWorkShowsWorking() throws {
+        store.apply(try event("Stop"), now: t0)
+        store.applyBackground(running: 2, for: key, now: t0)
+        #expect(store.sessions[0].state == .working)
+        #expect(store.sessions[0].status == "2 tasks in background")
+        store.applyBackground(running: 1, for: key, now: t0)
+        #expect(store.sessions[0].status == "1 task in background")
+        store.applyBackground(running: 0, for: key, now: t0)
+        #expect(store.sessions[0].state == .done)
+        #expect(store.sessions[0].status == "Done")
+    }
+
+    @Test func questionsAndPermissionsWin() throws {
+        store.apply(try event("PermissionRequest", tool: "Bash", input: ["command": "x"]), now: t0)
+        store.applyBackground(running: 1, for: key, now: t0)
+        #expect(store.sessions[0].state == .permission)
+        store.apply(try event("Stop"), now: t0)
+        store.applyBackground(running: 1, for: key, now: t0)
+        store.applyAppState(.init(title: nil, turnOpen: false, waitingFor: "Which one?"), for: key, now: t0)
+        #expect(store.sessions[0].state == .question)
+        store.applyBackground(running: 1, for: key, now: t0)
+        #expect(store.sessions[0].state == .question)
+    }
+
+    @Test func zeroOnAPlainDoneRowChangesNothing() throws {
+        store.apply(try event("Stop"), now: t0)
+        store.applyBackground(running: 0, for: key, now: t0)
+        #expect(store.sessions[0].status == "Done")
+    }
+
+    @Test func sessionEndClearsIt() throws {
+        store.apply(try event("Stop"), now: t0)
+        store.applyBackground(running: 1, for: key, now: t0)
+        store.apply(try event("SessionEnd"), now: t0)
+        #expect(store.sessions[0].state == .done)
+        #expect(store.sessions[0].inBackground == nil)
+    }
+}

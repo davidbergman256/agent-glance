@@ -61,6 +61,7 @@ public final class SessionStore {
                 sessions[index].state = .done
                 sessions[index].status = "Ended"
                 sessions[index].awaitingAnswer = false
+                sessions[index].inBackground = nil
                 sessions[index].updatedAt = now
             }
             if index != nil { changed() }
@@ -75,6 +76,7 @@ public final class SessionStore {
             sessions[i].status = Self.truncate(next.status)
             sessions[i].awaitingAnswer = next.awaitingAnswer
             sessions[i].waitingPerApp = nil
+            sessions[i].inBackground = nil
             sessions[i].updatedAt = now
         } else {
             let prompt = Titles.promptTitle(e.prompt)
@@ -104,18 +106,43 @@ public final class SessionStore {
     public func applyAppState(_ app: ClaudeSessionIndex.AppState, for key: SessionKey, now: Date) {
         guard let i = sessions.firstIndex(where: { $0.key == key }), !app.turnOpen else { return }
         if let need = app.waitingFor {
-            guard sessions[i].state == .done || sessions[i].waitingPerApp == true else { return }
+            guard sessions[i].state == .done || sessions[i].waitingPerApp == true
+                    || sessions[i].inBackground == true else { return }
             let status = Self.truncate(need.isEmpty ? "Waiting for your answer" : need)
             guard sessions[i].state != .question || sessions[i].status != status else { return }
             sessions[i].state = .question
             sessions[i].status = status
             sessions[i].waitingPerApp = true
+            sessions[i].inBackground = nil
             sessions[i].updatedAt = now
             changed()
         } else if sessions[i].waitingPerApp == true {
             sessions[i].state = .done
             sessions[i].status = "Done"
             sessions[i].waitingPerApp = nil
+            sessions[i].inBackground = nil
+            sessions[i].updatedAt = now
+            changed()
+        }
+    }
+
+    /// Background work outliving the turn: a green row shows as working ("2 in background")
+    /// until it all finishes, then turns green again. Red and yellow rows are left alone.
+    public func applyBackground(running: Int, for key: SessionKey, now: Date) {
+        guard let i = sessions.firstIndex(where: { $0.key == key }) else { return }
+        if running > 0 {
+            guard sessions[i].state == .done || sessions[i].inBackground == true else { return }
+            let status = running == 1 ? "1 task in background" : "\(running) tasks in background"
+            guard sessions[i].state != .working || sessions[i].status != status else { return }
+            sessions[i].state = .working
+            sessions[i].status = status
+            sessions[i].inBackground = true
+            sessions[i].updatedAt = now
+            changed()
+        } else if sessions[i].inBackground == true {
+            sessions[i].state = .done
+            sessions[i].status = "Done"
+            sessions[i].inBackground = nil
             sessions[i].updatedAt = now
             changed()
         }

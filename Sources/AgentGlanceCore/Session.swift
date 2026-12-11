@@ -38,6 +38,9 @@ public struct Session: Identifiable, Sendable, Equatable, Codable {
     /// True while the row is yellow because the Claude app says the finished turn waits on
     /// you (a closing question, or a summary saying it's blocked), not because of a hook.
     public var waitingPerApp: Bool?
+    /// True while the row shows as working only because background tasks the session started
+    /// (background commands, async subagents) are still running after its turn ended.
+    public var inBackground: Bool?
 
     public var id: SessionKey { key }
 

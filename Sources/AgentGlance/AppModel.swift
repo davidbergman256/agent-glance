@@ -29,6 +29,8 @@ final class AppModel {
     @ObservationIgnored private var titleLookups: [SessionKey: Date] = [:]
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var titleWatch: FileWatch?
+    /// Per-transcript background-task scans, read incrementally off the main thread.
+    @ObservationIgnored private let backgroundScans = BackgroundScans()
     /// Transcript size and date at the last turn check, so an unchanged file isn't re-read.
     @ObservationIgnored private var checkedTranscripts: [SessionKey: (Date, UInt64)] = [:]
     /// The sweep's period, and how quiet a working session must be before its transcript is
@@ -167,6 +169,36 @@ final class AppModel {
         }
     }
 
+    /// Background commands and async subagents that outlive a turn keep the row working.
+    private var backgroundSweepRunning = false
+    private func sweepBackgroundTasks() {
+        guard !backgroundSweepRunning else { return }
+        let rows = store.sessions.compactMap { s -> (SessionKey, String, Bool)? in
+            guard s.key.source == .claude, let path = s.transcriptPath else { return nil }
+            return (s.key, path, s.inBackground == true)
+        }
+        guard !rows.isEmpty else { return }
+        backgroundSweepRunning = true
+        let scans = backgroundScans
+        Task.detached(priority: .utility) {
+            var launched: [(SessionKey, BackgroundTasks.Scan)] = []
+            var flagged: [SessionKey] = []
+            for (key, path, inBackground) in rows {
+                let scan = scans.update(key: key, path: path)
+                if !scan.running.isEmpty { launched.append((key, scan)) } else if inBackground { flagged.append(key) }
+            }
+            // Only ask `ps` which session processes are alive when some task looks unfinished.
+            let starts = launched.isEmpty ? [:] : SessionProcesses.startTimes()
+            let counts = launched.map { ($0.0, BackgroundTasks.running($0.1, processStartedAt: starts[$0.0.id])) }
+                + flagged.map { ($0, 0) }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.backgroundSweepRunning = false
+                for (key, n) in counts { self.store.applyBackground(running: n, for: key, now: Date()) }
+            }
+        }
+    }
+
     /// Every 2 s: keep the socket alive, and catch turns that ended or were stopped without a
     /// hook reaching the app (Esc, a denied permission, or the app wasn't running at the time).
     /// Every minute it also re-reads unfinished titles, in case a file event was missed.
@@ -178,9 +210,10 @@ final class AppModel {
                 refreshTitle(s.key, transcriptPath: s.transcriptPath, throttle: false)
             }
         }
+        sweepBackgroundTasks()
         let now = Date()
         let candidates = store.sessions.filter {
-            $0.key.source == .claude && $0.state != .done && $0.transcriptPath != nil
+            $0.key.source == .claude && $0.state != .done && $0.transcriptPath != nil && $0.inBackground != true
                 && now.timeIntervalSince($0.updatedAt) > Self.quietBeforeCheck
         }
         let live = Set(candidates.map(\.key))
