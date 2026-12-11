@@ -61,6 +61,7 @@ final class AppModel {
         RunLoop.main.add(timer, forMode: .common)
         maintenanceTimer = timer
         maintain()
+        refreshTitlesNow()
     }
 
     func stop() {
@@ -134,15 +135,18 @@ final class AppModel {
         if throttle, let last = titleLookups[key], now.timeIntervalSince(last) < 3 { return }
         titleLookups[key] = now
         Task.detached(priority: .utility) {
+            let app = key.source == .claude ? ClaudeSessionIndex.appState(cliSessionId: key.id) : nil
             let found: (String, Bool)? = switch key.source {
             case .claude:
-                ClaudeSessionIndex.title(cliSessionId: key.id).map { ($0, true) }
+                app?.title.map { ($0, true) }
                     ?? transcriptPath.flatMap { Titles.claude(transcriptPath: URL(fileURLWithPath: $0)) }.map { ($0, false) }
             case .codex: Titles.codex(threadId: key.id).map { ($0, true) }
             case .cloud: nil
             }
-            guard let (title, final) = found else { return }
-            await MainActor.run { [weak self] in self?.store.setTitle(title, for: key, final: final) }
+            await MainActor.run { [weak self] in
+                if let (title, final) = found { self?.store.setTitle(title, for: key, final: final) }
+                if let app { self?.store.applyAppState(app, for: key, now: Date()) }
+            }
         }
     }
 

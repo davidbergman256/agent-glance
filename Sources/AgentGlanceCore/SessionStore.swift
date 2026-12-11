@@ -74,6 +74,7 @@ public final class SessionStore {
             sessions[i].state = next.state
             sessions[i].status = Self.truncate(next.status)
             sessions[i].awaitingAnswer = next.awaitingAnswer
+            sessions[i].waitingPerApp = nil
             sessions[i].updatedAt = now
         } else {
             let prompt = Titles.promptTitle(e.prompt)
@@ -95,6 +96,29 @@ public final class SessionStore {
         sessions[i].title = trimmed
         sessions[i].titleIsFinal = final
         changed()
+    }
+
+    /// The Claude app's view of a finished turn: when it says the session waits on you, a
+    /// green row turns yellow with what it needs; when that clears, it turns green again.
+    /// Running turns are left to the hooks.
+    public func applyAppState(_ app: ClaudeSessionIndex.AppState, for key: SessionKey, now: Date) {
+        guard let i = sessions.firstIndex(where: { $0.key == key }), !app.turnOpen else { return }
+        if let need = app.waitingFor {
+            guard sessions[i].state == .done || sessions[i].waitingPerApp == true else { return }
+            let status = Self.truncate(need.isEmpty ? "Waiting for your answer" : need)
+            guard sessions[i].state != .question || sessions[i].status != status else { return }
+            sessions[i].state = .question
+            sessions[i].status = status
+            sessions[i].waitingPerApp = true
+            sessions[i].updatedAt = now
+            changed()
+        } else if sessions[i].waitingPerApp == true {
+            sessions[i].state = .done
+            sessions[i].status = "Done"
+            sessions[i].waitingPerApp = nil
+            sessions[i].updatedAt = now
+            changed()
+        }
     }
 
     /// Called when the transcript shows the user denied a permission or stopped the turn.

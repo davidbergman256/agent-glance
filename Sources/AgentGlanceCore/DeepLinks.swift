@@ -49,6 +49,51 @@ public enum ClaudeSessionIndex {
         return title
     }
 
+    /// What the Claude app's record says about a session, beyond what hooks report.
+    public struct AppState: Sendable, Equatable {
+        public var title: String?
+        /// A turn is running.
+        public var turnOpen: Bool
+        /// Non-nil when the app shows the session as waiting on you: the turn ended on a
+        /// question (`standingAsk`) or its summary says it is blocked on you. The text is what
+        /// it needs ("" when the app gave none).
+        public var waitingFor: String?
+
+        public init(title: String?, turnOpen: Bool, waitingFor: String?) {
+            self.title = title
+            self.turnOpen = turnOpen
+            self.waitingFor = waitingFor
+        }
+    }
+
+    /// How long the Claude app keeps a standing question (`vm` in its code: 7 days).
+    static let standingAskLifetime: TimeInterval = 7 * 24 * 3600
+
+    public static func appState(cliSessionId: String, root: URL = defaultRoot, now: Date = Date()) -> AppState? {
+        guard let obj = record(cliSessionId: cliSessionId, root: root)?.1 else { return nil }
+        return appState(record: obj, now: now)
+    }
+
+    /// Mirrors the Claude app's own "needs input" rule for a finished turn.
+    public static func appState(record obj: [String: Any], now: Date = Date()) -> AppState {
+        let title = (obj["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let turnOpen = obj["turnOpenAt"] is NSNumber
+        var waiting: String?
+        if obj["isArchived"] as? Bool != true {
+            let summary = obj["postTurnSummary"] as? [String: Any]
+            let summaryIsCurrent = (obj["postTurnSummaryFor"] as? String).map { $0 == obj["lastAssistantUuid"] as? String } ?? true
+            let blocked = summaryIsCurrent && summary?["status_category"] as? String == "blocked"
+            let ask = obj["standingAsk"] as? [String: Any]
+            let askAt = (ask?["at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+            let askStands = askAt.map { abs(now.timeIntervalSince($0)) < standingAskLifetime } ?? false
+            if blocked || askStands {
+                let text = (blocked ? summary?["needs_action"] as? String : nil) ?? ask?["text"] as? String ?? ""
+                waiting = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return AppState(title: title, turnOpen: turnOpen, waitingFor: waiting)
+    }
+
     /// Which record file holds which CLI session id, so repeated lookups read one file.
     private final class RecordCache: @unchecked Sendable {
         let lock = NSLock()

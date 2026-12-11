@@ -35,6 +35,9 @@ public struct Session: Identifiable, Sendable, Equatable, Codable {
     public var titleIsFinal = false
     /// Cloud sessions: when the server last saw activity.
     public var cloudActivity: Date?
+    /// True while the row is yellow because the Claude app says the finished turn waits on
+    /// you (a closing question, or a summary saying it's blocked), not because of a hook.
+    public var waitingPerApp: Bool?
 
     public var id: SessionKey { key }
 
