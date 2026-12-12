@@ -11,6 +11,8 @@ struct SessionRow: View {
     let onFocus: () -> Void
     let onMic: () -> Void
     var onClose: () -> Void = {}
+    /// The pointer entered or left the status text (opens the row's preview).
+    var onStatusHover: (Bool) -> Void = { _ in }
     @State private var hovering = false
 
     var body: some View {
@@ -28,6 +30,9 @@ struct SessionRow: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(width: statusWidth, alignment: .leading)
+                .frame(maxHeight: .infinity)
+                .contentShape(.rect)
+                .onHover(perform: onStatusHover)
             MicButton(recording: recording, action: onMic)
         }
         .padding(.leading, 7.5)

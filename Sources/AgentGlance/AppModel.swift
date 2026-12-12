@@ -131,17 +131,21 @@ final class AppModel {
         syncWatchers()
     }
 
-    /// Opens (or, with nil, closes) the hover preview under a row, reading the agent's
-    /// latest words from its transcript off the main thread.
+    /// Opens (or, with nil, closes) the preview under a row.
     func showPreview(_ key: SessionKey?) {
         previewKey = key
-        guard let key, let session = store.sessions.first(where: { $0.key == key }),
-              let path = session.transcriptPath else { return }
+        if let key { loadPreview(key) }
+    }
+
+    /// Reads the agent's latest words from the session's transcript off the main thread, so
+    /// the preview is ready by the time the pointer reaches the status text.
+    func loadPreview(_ key: SessionKey) {
+        guard let path = store.sessions.first(where: { $0.key == key })?.transcriptPath else { return }
         Task.detached(priority: .userInitiated) {
             let text = TranscriptPreview.lastAssistantText(path: path)
             await MainActor.run { [weak self] in
-                guard let self else { return }
-                if let text { self.previews[key] = text } else { self.previews[key] = nil }
+                guard let self, self.previews[key] != text else { return }
+                self.previews[key] = text
             }
         }
     }

@@ -1,6 +1,6 @@
 # Agent Glance
 
-macOS menu-bar app showing the state of every Claude Code (Claude desktop app, CLI and cloud) and Codex (Codex desktop app) session. Rows stay until you close them (hover the dot → ×) or the Mac restarts. Click a row to open that session; the row's mic dictates a message into it. Rest the pointer on a row and it opens downward to show the agent's latest words (and, on a red or yellow row, the full command or question with its choices). ⌥⌘A toggles the panel; ⌥⌘N opens the session that has waited on you longest, and pressed again within a minute moves on to the next waiting one (with nothing waiting, the latest finished one).
+macOS menu-bar app showing the state of every Claude Code (Claude desktop app, CLI and cloud) and Codex (Codex desktop app) session. Rows stay until you close them (hover the dot → ×) or the Mac restarts. Click a row to open that session; the row's mic dictates a message into it. Point at a row's status text and it opens downward (and stays open while the pointer is on the preview) to show the agent's latest words (and, on a red or yellow row, the full command or question with its choices). ⌥⌘A toggles the panel; ⌥⌘N opens the session that has waited on you longest, and pressed again within a minute moves on to the next waiting one (with nothing waiting, the latest finished one).
 
 ## Install
 

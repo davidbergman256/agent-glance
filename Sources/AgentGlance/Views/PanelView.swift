@@ -170,21 +170,24 @@ struct PanelView: View {
 }
 
 /// The live transcript under a row while dictating.
-/// A row plus what opens under it: the dictation line while dictating, or, after the pointer
-/// rests on the row for a moment, a preview of the agent's latest words (and, on a red or
-/// yellow row, the full question or command).
+/// A row plus what opens under it: the dictation line while dictating, or a preview of the
+/// agent's latest words (and, on a red or yellow row, the full question or command) while the
+/// pointer is on the row's status text or on the preview itself.
 struct SessionItem: View {
     let model: AppModel
     let session: Session
     let onFocus: () -> Void
     let onMic: () -> Void
     let onClose: () -> Void
-    @State private var dwell: Task<Void, Never>?
+    @State private var overStatus = false
+    @State private var overPreview = false
+    @State private var pending: Task<Void, Never>?
     @Environment(\.isMeasuringCopy) private var measuring
-    /// How long the pointer rests on a row before its preview opens: long enough that
-    /// sweeping across the list doesn't open every row.
-    static let dwellDelay: Duration = .milliseconds(350)
-    static let motion = Animation.easeOut(duration: 0.16)
+    /// Just enough that sliding past a status doesn't open it.
+    static let openDelay: Duration = .milliseconds(90)
+    /// Time to move from the status down into the preview before it closes.
+    static let closeDelay: Duration = .milliseconds(150)
+    static let motion = Animation.easeOut(duration: 0.1)
 
     private var preview: RowPreview? {
         guard model.previewKey == session.key, model.dictatingKey != session.key else { return nil }
@@ -197,30 +200,43 @@ struct SessionItem: View {
                        recording: model.dictatingKey == session.key,
                        statusWidth: PanelMetrics.statusWidth(listWidth: Double(model.listWidth)),
                        onFocus: {
-                           dwell?.cancel()
+                           pending?.cancel()
                            model.showPreview(nil)
                            onFocus()
                        },
                        onMic: onMic,
-                       onClose: onClose)
+                       onClose: onClose,
+                       onStatusHover: { overStatus = $0; update() })
             if model.dictatingKey == session.key {
                 DictationLine(transcript: model.transcript)
             } else if let preview {
                 PreviewLine(preview: preview)
-                    .transition(.opacity.combined(with: .offset(y: -4)))
+                    .onHover { overPreview = $0; update() }
+                    .transition(.opacity)
             }
         }
         .animation(Self.motion, value: preview)
+        .onChange(of: preview == nil) { _, closed in if closed { overPreview = false } }
         .onHover { inside in
-            guard !measuring else { return }
-            dwell?.cancel()
-            if inside {
-                dwell = Task {
-                    try? await Task.sleep(for: Self.dwellDelay)
-                    if !Task.isCancelled { model.showPreview(session.key) }
-                }
-            } else if model.previewKey == session.key {
-                model.showPreview(nil)
+            // Anywhere on the row: read the transcript now so the preview opens instantly.
+            if inside && !measuring { model.loadPreview(session.key) }
+        }
+    }
+
+    private func update() {
+        guard !measuring else { return }
+        pending?.cancel()
+        let key = session.key
+        if overStatus || overPreview {
+            guard model.previewKey != key else { return }
+            pending = Task {
+                try? await Task.sleep(for: Self.openDelay)
+                if !Task.isCancelled { model.showPreview(key) }
+            }
+        } else if model.previewKey == key {
+            pending = Task {
+                try? await Task.sleep(for: Self.closeDelay)
+                if !Task.isCancelled, model.previewKey == key { model.showPreview(nil) }
             }
         }
     }
