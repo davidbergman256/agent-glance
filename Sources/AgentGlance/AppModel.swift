@@ -54,7 +54,15 @@ final class AppModel {
         cloud.onProblem = { [weak self] problem in self?.cloudProblem = problem }
         if enabledSources.contains(.cloud) { cloud.start() }
         usagePoller.sources = { [weak self] in self?.enabledSources ?? [] }
-        usagePoller.onUpdate = { [weak self] u in self?.usage[u.source] = u }
+        // Last numbers from before a relaunch, dimmed as stale until a fresh fetch replaces them.
+        for u in UsageLimits.loadCache(from: Paths.usageCache) { usage[u.source] = u }
+        usagePoller.onUpdate = { [weak self] u in
+            guard let self else { return }
+            // Codex's log fallback can be older than what is already shown: keep the newer.
+            if let shown = usage[u.source], shown.fetchedAt > u.fetchedAt { return }
+            usage[u.source] = u
+            UsageLimits.saveCache(Array(usage.values), to: Paths.usageCache)
+        }
         usagePoller.start()
         // Titles change in the Claude app's session records and Codex's index: react to those
         // files changing instead of polling.

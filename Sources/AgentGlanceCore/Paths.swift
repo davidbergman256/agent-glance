@@ -11,4 +11,7 @@ public enum Paths {
 
     /// The Unix socket `agent-glance-hook` writes to.
     public static var socket: URL { supportDir.appendingPathComponent("events.sock") }
+
+    /// The last plan usage fetched per provider, shown at launch until a fresh fetch lands.
+    public static var usageCache: URL { supportDir.appendingPathComponent("usage.json") }
 }

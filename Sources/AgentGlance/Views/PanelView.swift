@@ -58,7 +58,7 @@ struct PanelView: View {
     }
 
     private var list: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             if model.store.sessions.isEmpty {
                 HStack(spacing: 8) {
                     StatusDot(state: nil)
@@ -73,8 +73,8 @@ struct PanelView: View {
                         .font(Theme.heading)
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 10)
-                        .padding(.top, 6)
-                        .padding(.bottom, 2)
+                        .padding(.top, 5)
+                        .padding(.bottom, 1)
                 }
                 ForEach(section.sessions) { session in
                     VStack(alignment: .leading, spacing: 0) {

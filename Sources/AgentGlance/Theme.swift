@@ -30,13 +30,13 @@ enum Theme {
     static let status = Font.system(size: 11, weight: .regular, design: .monospaced)
     static let heading = Font.system(size: 10.5, weight: .semibold, design: .monospaced)
 
-    static let rowHeight: CGFloat = 30
+    static let rowHeight: CGFloat = 24
     static let dotSize: CGFloat = 9
     /// The pill is a capsule about 34 pt tall, so its corners are ~17 pt. The list uses the
     /// same radius so expanding reads as one shape growing; rows sit 4 pt inside, concentric.
     static let listCornerRadius: CGFloat = 18
     static let listPadding: CGFloat = 4
-    static let rowCornerRadius: CGFloat = listCornerRadius - listPadding
+    static let rowCornerRadius: CGFloat = min(listCornerRadius - listPadding, rowHeight / 2)
 
     static func sourceName(_ source: Source) -> String {
         switch source {

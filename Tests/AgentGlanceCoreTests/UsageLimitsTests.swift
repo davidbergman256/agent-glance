@@ -48,4 +48,41 @@ struct UsageLimitsTests {
         #expect(UsageLimits.parseCodex(Data(#"{"rate_limit":null}"#.utf8)) == nil)
         #expect(UsageLimits.parseCodexLog("x\ny") == nil)
     }
+
+    @Test func countdownWhenLimitIsUsedUp() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        let now = Date(timeIntervalSince1970: 1_797_000_000)  // Fri 2026-12-11 14:40 UTC
+        let en = Locale(identifier: "en_US")
+        func text(_ s: Double) -> String { UsageLimits.countdownText(to: now + s, now: now, calendar: cal, locale: en) }
+        #expect(text(-5) == "now")
+        #expect(text(20) == "1m")
+        #expect(text(42 * 60) == "42m")
+        #expect(text(3 * 3600) == "3h")
+        #expect(text(3 * 3600 + 12 * 60 - 30) == "3h 12m")
+        #expect(text(86_399) == "24h")
+        #expect(text(2 * 86_400) == "Sun")
+        #expect(UsageWindow(label: "5h", percent: 99.7, resetsAt: nil).isExhausted(at: now))
+        #expect(!UsageWindow(label: "5h", percent: 98, resetsAt: nil).isExhausted(at: now))
+        // Past its reset time a used-up window starts over, whatever the last fetch said.
+        let reset = UsageWindow(label: "5h", percent: 100, resetsAt: now - 1)
+        #expect(!reset.isExhausted(at: now))
+        #expect(reset.percent(at: now) == 0)
+        #expect(UsageWindow(label: "5h", percent: 100, resetsAt: now + 60).isExhausted(at: now))
+    }
+
+    @Test func cacheRoundTripsAndBackoffGrows() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("usage-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(UsageLimits.loadCache(from: url).isEmpty)
+        let usage = [ProviderUsage(source: .claude,
+                                   windows: [UsageWindow(label: "5h", percent: 15, resetsAt: Date(timeIntervalSince1970: 1_797_000_000))],
+                                   fetchedAt: Date(timeIntervalSince1970: 1_796_990_000))]
+        UsageLimits.saveCache(usage, to: url)
+        #expect(UsageLimits.loadCache(from: url) == usage)
+        #expect(UsageLimits.backoff(failures: 1) == 120)
+        #expect(UsageLimits.backoff(failures: 3) == 480)
+        #expect(UsageLimits.backoff(failures: 10) == 1800)
+        #expect(UsageLimits.backoff(failures: 1, retryAfter: 600) == 600)
+    }
 }

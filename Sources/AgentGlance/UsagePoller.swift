@@ -1,7 +1,8 @@
 import AgentGlanceCore
 import Foundation
 
-/// Fetches Claude and Codex plan usage (the 5-hour and weekly limits) once a minute, using
+/// Fetches Claude and Codex plan usage (the 5-hour and weekly limits) once a minute (Claude
+/// at most every 2 minutes, backing off when rate limited), using
 /// each tool's own saved login, read-only: the claude CLI's keychain item and Codex's
 /// `~/.codex/auth.json`. Neither login is ever refreshed or written here. When Codex's live
 /// request fails, the limits Codex last wrote into its session logs are shown instead.
@@ -54,18 +55,34 @@ actor UsageClient {
         return URLSession(configuration: config)
     }()
 
+    /// Claude's usage endpoint is rate limited per login, and Claude Code itself reads it
+    /// too: ask at most every 2 minutes, and back off further after a 429.
+    private var claudeNext = Date.distantPast
+    private var claudeRateLimited = 0
+    static let claudeMinInterval: TimeInterval = 120
+
     func claude() async -> [UsageWindow]? {
+        guard Date() >= claudeNext else { return nil }
         if claudeToken == nil || claudeToken!.expired { claudeToken = Credentials.read() }
         guard let token = claudeToken?.token else { return nil }
-        let (data, code) = await get(UsageLimits.claudeURL, headers: ["Authorization": "Bearer \(token)",
-                                                                       "anthropic-beta": "oauth-2025-04-20"])
+        var (data, code, retryAfter) = await getClaude(token)
         if code == 401 || code == 403, let fresh = Credentials.read(), fresh.token != token {
             claudeToken = fresh  // the CLI renewed its login since we read it
-            let (retry, retryCode) = await get(UsageLimits.claudeURL, headers: ["Authorization": "Bearer \(fresh.token)",
-                                                                               "anthropic-beta": "oauth-2025-04-20"])
-            return retryCode == 200 ? retry.flatMap(UsageLimits.parseClaude) : nil
+            (data, code, retryAfter) = await getClaude(fresh.token)
         }
-        return code == 200 ? data.flatMap(UsageLimits.parseClaude) : nil
+        if code == 429 {
+            claudeRateLimited += 1
+            claudeNext = Date() + UsageLimits.backoff(failures: claudeRateLimited, retryAfter: retryAfter)
+            return nil
+        }
+        guard code == 200, let windows = data.flatMap(UsageLimits.parseClaude) else { return nil }
+        claudeRateLimited = 0
+        claudeNext = Date() + Self.claudeMinInterval
+        return windows
+    }
+
+    private func getClaude(_ token: String) async -> (Data?, Int, TimeInterval?) {
+        await get(UsageLimits.claudeURL, headers: ["Authorization": "Bearer \(token)", "anthropic-beta": "oauth-2025-04-20"])
     }
 
     /// Live numbers, or the last ones Codex logged, with when they're from.
@@ -76,18 +93,20 @@ actor UsageClient {
            let tokens = obj["tokens"] as? [String: Any], let token = tokens["access_token"] as? String {
             var headers = ["Authorization": "Bearer \(token)"]
             if let account = tokens["account_id"] as? String { headers["ChatGPT-Account-Id"] = account }
-            let (data, code) = await get(UsageLimits.codexURL, headers: headers)
+            let (data, code, _) = await get(UsageLimits.codexURL, headers: headers)
             if code == 200, let w = data.flatMap(UsageLimits.parseCodex) { return (w, Date()) }
         }
         return Self.lastLogged(in: home.appendingPathComponent(".codex/sessions"))
     }
 
-    private func get(_ url: URL, headers: [String: String]) async -> (Data?, Int) {
+    /// Body, status code and Retry-After seconds (0 when the request failed outright).
+    private func get(_ url: URL, headers: [String: String]) async -> (Data?, Int, TimeInterval?) {
         var request = URLRequest(url: url)
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        guard let (data, response) = try? await session.data(for: request) else { return (nil, 0) }
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse else { return (nil, 0, nil) }
+        return (data, http.statusCode, (http.value(forHTTPHeaderField: "Retry-After")).flatMap(TimeInterval.init))
     }
 
     /// The newest session log (`sessions/YYYY/MM/DD/*.jsonl`) that recorded limits.

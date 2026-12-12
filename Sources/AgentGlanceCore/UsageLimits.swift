@@ -12,8 +12,20 @@ public struct UsageWindow: Sendable, Equatable, Codable {
     }
 }
 
+public extension UsageWindow {
+    /// Usage as of `now`: once the window's reset time has passed it starts over at 0, even
+    /// if the last fetch (or the cached copy from before a relaunch) still says otherwise.
+    func percent(at now: Date) -> Double {
+        if let reset = resetsAt, reset <= now { return 0 }
+        return percent
+    }
+
+    /// The limit is used up: the API reports 100% (or a hair under, rounded).
+    func isExhausted(at now: Date) -> Bool { percent(at: now) >= 99.5 }
+}
+
 /// A provider's limits as last fetched.
-public struct ProviderUsage: Sendable, Equatable {
+public struct ProviderUsage: Sendable, Equatable, Codable {
     public var source: Source
     public var windows: [UsageWindow]
     public var fetchedAt: Date
@@ -25,6 +37,29 @@ public struct ProviderUsage: Sendable, Equatable {
 }
 
 public enum UsageLimits {
+    /// Reads the cached usage written by `save`; empty when missing or unreadable.
+    public static func loadCache(from url: URL) -> [ProviderUsage] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        return (try? decoder.decode([ProviderUsage].self, from: data)) ?? []
+    }
+
+    public static func saveCache(_ usage: [ProviderUsage], to url: URL) {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        guard let data = try? encoder.encode(usage) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    /// How long to wait before asking Claude again after `failures` rate-limited (429)
+    /// answers in a row: 2, 4, 8, 16 minutes, then 30 at most. A Retry-After the server
+    /// sends wins when it is longer.
+    public static func backoff(failures: Int, retryAfter: TimeInterval? = nil) -> TimeInterval {
+        let base = min(120 * pow(2, Double(max(failures, 1) - 1)), 1800)
+        return max(base, retryAfter ?? 0)
+    }
+
     /// Claude's subscription usage (`GET /api/oauth/usage`, the endpoint Claude Code's
     /// `/usage` reads): the 5-hour session, the week, and any per-model weekly limit.
     public static let claudeURL = URL(string: "https://api.anthropic.com/api/oauth/usage")!
@@ -130,5 +165,25 @@ public enum UsageLimits {
             return date.formatted(.dateTime.weekday(.abbreviated)) + " " + time
         }
         return date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    /// How long until a used-up limit resets, short enough for the footer: "42m",
+    /// "3h 12m", or just the weekday ("Sun") when it is a day or more away.
+    public static func countdownText(to date: Date, now: Date = Date(), calendar: Calendar = .current,
+                                     locale: Locale = .current) -> String {
+        let seconds = date.timeIntervalSince(now)
+        if seconds <= 0 { return "now" }
+        if seconds >= 86_400 {
+            let f = DateFormatter()
+            f.calendar = calendar
+            f.timeZone = calendar.timeZone
+            f.locale = locale
+            f.setLocalizedDateFormatFromTemplate("EEE")
+            return f.string(from: date)
+        }
+        let minutes = Int((seconds / 60).rounded(.up))
+        if minutes < 60 { return "\(minutes)m" }
+        let (h, m) = (minutes / 60, minutes % 60)
+        return m == 0 ? "\(h)h" : "\(h)h \(m)m"
     }
 }
