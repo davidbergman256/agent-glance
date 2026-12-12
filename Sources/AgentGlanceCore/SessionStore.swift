@@ -54,36 +54,74 @@ public final class SessionStore {
                 if !sessions[index].titleIsFinal { sessions[index].title = prompt }
             }
         }
+        if let index {
+            let tool = e.toolName ?? ""
+            switch e.name {
+            case "PreToolUse" where Self.agentTools.contains(tool):
+                sessions[index].foregroundAgents = (sessions[index].foregroundAgents ?? 0) + 1
+            case "PostToolUse" where Self.agentTools.contains(tool):
+                let n = (sessions[index].foregroundAgents ?? 0) - 1
+                sessions[index].foregroundAgents = n > 0 ? n : nil
+            case "UserPromptSubmit", "Stop", "SessionEnd":
+                sessions[index].foregroundAgents = nil
+            default: break
+            }
+        }
         if e.name == "SessionEnd" {
             // The agent process closed (app quit, session unloaded). Keep the row; just make
             // sure it doesn't keep claiming to work.
+            if let index {
+                sessions[index].backgroundAgents = nil
+                sessions[index].backgroundCommands = nil
+            }
             if let index, sessions[index].state != .done {
                 sessions[index].state = .done
                 sessions[index].status = "Ended"
                 sessions[index].awaitingAnswer = false
                 sessions[index].inBackground = nil
+                sessions[index].detail = nil
                 sessions[index].updatedAt = now
             }
             if index != nil { changed() }
             return
         }
-        guard let next = Self.transition(e, current: index.map { sessions[$0] }) else {
+        guard var next = Self.transition(e, current: index.map { sessions[$0] }) else {
             if index != nil { changed() }
             return
+        }
+        var inBackground: Bool?
+        if let i = index {
+            let s = sessions[i]
+            // While subagents run, their own tool calls arrive here too: show how many are
+            // running instead of whichever tool one of them just used.
+            if next.state == .working, s.runningAgents > 0 {
+                next.status = Self.agentLabel(s.runningAgents)
+            }
+            // The turn ended but async subagents or background commands still run.
+            if next.state == .done, !next.awaitingAnswer,
+               (s.backgroundAgents ?? 0) + (s.backgroundCommands ?? 0) > 0 {
+                next = Next(state: .working, status: Self.backgroundLabel(agents: s.backgroundAgents ?? 0,
+                                                                         commands: s.backgroundCommands ?? 0))
+                inBackground = true
+            }
         }
         if let i = index {
             sessions[i].state = next.state
             sessions[i].status = Self.truncate(next.status)
+            sessions[i].detail = next.state.needsUser ? next.detail : nil
             sessions[i].awaitingAnswer = next.awaitingAnswer
             sessions[i].waitingPerApp = nil
-            sessions[i].inBackground = nil
+            sessions[i].inBackground = inBackground
             sessions[i].updatedAt = now
         } else {
             let prompt = Titles.promptTitle(e.prompt)
-            sessions.append(Session(key: key, title: Titles.standIn(prompt: prompt, cwd: e.cwd, source: e.source),
-                                    state: next.state, status: Self.truncate(next.status), updatedAt: now,
-                                    transcriptPath: e.transcriptPath, awaitingAnswer: next.awaitingAnswer,
-                                    cwd: e.cwd, firstPrompt: prompt))
+            var session = Session(key: key, title: Titles.standIn(prompt: prompt, cwd: e.cwd, source: e.source),
+                                  state: next.state, status: Self.truncate(next.status), updatedAt: now,
+                                  transcriptPath: e.transcriptPath, awaitingAnswer: next.awaitingAnswer,
+                                  cwd: e.cwd, firstPrompt: prompt)
+            session.detail = next.state.needsUser ? next.detail : nil
+            if e.name == "PreToolUse", Self.agentTools.contains(e.toolName ?? "") { session.foregroundAgents = 1 }
+            sessions.append(session)
         }
         changed()
     }
@@ -112,6 +150,7 @@ public final class SessionStore {
             guard sessions[i].state != .question || sessions[i].status != status else { return }
             sessions[i].state = .question
             sessions[i].status = status
+            sessions[i].detail = need.isEmpty ? nil : need
             sessions[i].waitingPerApp = true
             sessions[i].inBackground = nil
             sessions[i].updatedAt = now
@@ -126,26 +165,70 @@ public final class SessionStore {
         }
     }
 
-    /// Background work outliving the turn: a green row shows as working ("2 in background")
-    /// until it all finishes, then turns green again. Red and yellow rows are left alone.
-    public func applyBackground(running: Int, for key: SessionKey, now: Date) {
+    /// Async subagents and background commands still running, from the transcript. During a
+    /// turn the row says how many subagents run (instead of their tool calls); after the turn
+    /// a green row stays working ("3 subagents", "2 tasks in background") until all of it
+    /// finishes, then turns green again. Red and yellow rows are left alone.
+    public func applyBackground(agents: Int, commands: Int, for key: SessionKey, now: Date) {
         guard let i = sessions.firstIndex(where: { $0.key == key }) else { return }
-        if running > 0 {
-            guard sessions[i].state == .done || sessions[i].inBackground == true else { return }
-            let status = running == 1 ? "1 task in background" : "\(running) tasks in background"
-            guard sessions[i].state != .working || sessions[i].status != status else { return }
-            sessions[i].state = .working
-            sessions[i].status = status
-            sessions[i].inBackground = true
-            sessions[i].updatedAt = now
-            changed()
-        } else if sessions[i].inBackground == true {
-            sessions[i].state = .done
-            sessions[i].status = "Done"
-            sessions[i].inBackground = nil
-            sessions[i].updatedAt = now
+        var s = sessions[i]
+        s.backgroundAgents = agents > 0 ? agents : nil
+        s.backgroundCommands = commands > 0 ? commands : nil
+        if s.state == .working && s.inBackground != true {
+            // A turn is running: only the label changes.
+            if s.runningAgents > 0 {
+                s.status = Self.agentLabel(s.runningAgents)
+            } else if Self.isAgentLabel(s.status) {
+                s.status = "Thinking"
+            }
+        } else if agents + commands > 0 {
+            if s.state == .done || s.inBackground == true {
+                let status = Self.backgroundLabel(agents: agents, commands: commands)
+                if s.state != .working || s.status != status { s.updatedAt = now }
+                s.state = .working
+                s.status = status
+                s.inBackground = true
+            }
+        } else if s.inBackground == true {
+            s.state = .done
+            s.status = "Done"
+            s.inBackground = nil
+            s.updatedAt = now
+        }
+        if s != sessions[i] {
+            sessions[i] = s
             changed()
         }
+    }
+
+    /// Kept for callers that only know a total (counted as background commands).
+    public func applyBackground(running: Int, for key: SessionKey, now: Date) {
+        applyBackground(agents: 0, commands: running, for: key, now: now)
+    }
+
+    static func agentLabel(_ n: Int) -> String { n == 1 ? "1 subagent" : "\(n) subagents" }
+
+    static func isAgentLabel(_ status: String) -> Bool {
+        status.hasSuffix(" subagent") || status.hasSuffix(" subagents") || status.contains(" subagents · ")
+            || status.contains(" subagent · ")
+    }
+
+    static func backgroundLabel(agents: Int, commands: Int) -> String {
+        let tasks = commands == 1 ? "1 task in background" : "\(commands) tasks in background"
+        if agents == 0 { return tasks }
+        if commands == 0 { return agentLabel(agents) }
+        return agentLabel(agents) + " · " + (commands == 1 ? "1 task" : "\(commands) tasks")
+    }
+
+    /// The next session to jump to with the shortcut: sessions waiting on you, the one waiting
+    /// longest first, cycling on from `last`; with none waiting, the most recently finished.
+    public func nextAttention(after last: SessionKey?) -> Session? {
+        let waiting = sessions.filter(\.state.needsUser).sorted { $0.updatedAt < $1.updatedAt }
+        if !waiting.isEmpty {
+            guard let last, let i = waiting.firstIndex(where: { $0.key == last }) else { return waiting[0] }
+            return waiting[(i + 1) % waiting.count]
+        }
+        return sessions.filter { $0.state == .done }.max { $0.updatedAt < $1.updatedAt }
     }
 
     /// Called when the transcript shows the user denied a permission or stopped the turn.
@@ -154,6 +237,8 @@ public final class SessionStore {
         sessions[i].state = .done
         sessions[i].status = "Stopped"
         sessions[i].awaitingAnswer = false
+        sessions[i].foregroundAgents = nil
+        sessions[i].detail = nil
         sessions[i].updatedAt = now
         changed()
     }
@@ -229,7 +314,16 @@ public final class SessionStore {
     static let shellTools: Set<String> = ["Bash", "shell", "exec_command", "local_shell"]
     static let editTools: Set<String> = ["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]
 
-    struct Next { var state: SessionState; var status: String; var awaitingAnswer = false }
+    struct Next {
+        var state: SessionState
+        var status: String
+        var awaitingAnswer = false
+        /// The untruncated text behind a red or yellow status.
+        var detail: String?
+    }
+
+    /// Tools that run a subagent.
+    static let agentTools: Set<String> = ["Agent", "Task"]
 
     /// Returns the row's next state, or nil when the event doesn't change it.
     static func transition(_ e: HookEvent, current: Session?) -> Next? {
@@ -239,24 +333,33 @@ public final class SessionStore {
         case "UserPromptSubmit":
             return Next(state: .working, status: "Thinking")
         case "PostToolUse":
-            if waiting, let current { return Next(state: current.state, status: current.status, awaitingAnswer: true) }
+            if waiting, let current {
+                return Next(state: current.state, status: current.status, awaitingAnswer: true, detail: current.detail)
+            }
             return Next(state: .working, status: "Thinking")
         case "PreToolUse":
             if questionTools.contains(tool) {
-                return Next(state: .question, status: questionStatus(e), awaitingAnswer: asyncQuestionTools.contains(tool))
+                return Next(state: .question, status: questionStatus(e), awaitingAnswer: asyncQuestionTools.contains(tool),
+                            detail: questionDetail(e))
             }
             return Next(state: .working, status: toolStatus(tool, input: e.toolInput))
         case "PermissionRequest":
-            if questionTools.contains(tool) { return Next(state: .question, status: questionStatus(e), awaitingAnswer: waiting) }
-            return Next(state: .permission, status: permissionStatus(tool, input: e.toolInput))
+            if questionTools.contains(tool) {
+                return Next(state: .question, status: questionStatus(e), awaitingAnswer: waiting, detail: questionDetail(e))
+            }
+            return Next(state: .permission, status: permissionStatus(tool, input: e.toolInput),
+                        detail: permissionDetail(tool, input: e.toolInput))
         case "Notification":
             guard e.notificationType == "permission_prompt" else { return nil }
             if let current, current.state.needsUser {
-                return Next(state: current.state, status: current.status, awaitingAnswer: current.awaitingAnswer)
+                return Next(state: current.state, status: current.status, awaitingAnswer: current.awaitingAnswer,
+                            detail: current.detail)
             }
-            return Next(state: .permission, status: "Needs permission")
+            return Next(state: .permission, status: "Needs permission", detail: e.message)
         case "Stop":
-            if waiting, let current { return Next(state: current.state, status: current.status, awaitingAnswer: true) }
+            if waiting, let current {
+                return Next(state: current.state, status: current.status, awaitingAnswer: true, detail: current.detail)
+            }
             return Next(state: .done, status: "Done")
         default:
             return nil
@@ -267,6 +370,31 @@ public final class SessionStore {
         let first = e.toolInput?["questions"]?[0]
         let q = first?["question"]?.string ?? first?["title"]?.string
         return q.map { "Asking: \($0)" } ?? "Asking a question"
+    }
+
+    /// Every question with its choices, one per line.
+    static func questionDetail(_ e: HookEvent) -> String? {
+        guard case .array(let questions)? = e.toolInput?["questions"] else { return nil }
+        let lines = questions.compactMap { q -> String? in
+            guard let text = q["question"]?.string ?? q["title"]?.string else { return nil }
+            var labels: [String] = []
+            if case .array(let options)? = q["options"] {
+                labels = options.compactMap { $0["label"]?.string ?? $0.string }
+            }
+            return labels.isEmpty ? text : text + "\n" + labels.map { "· " + $0 }.joined(separator: "\n")
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n\n")
+    }
+
+    /// The whole command or path a permission is for.
+    static func permissionDetail(_ tool: String, input: [String: JSONValue]?) -> String? {
+        if let command = input?["command"]?.string {
+            let why = input?["description"]?.string.map { "\n" + $0 } ?? ""
+            return "\(tool): \(command)" + why
+        }
+        if let path = input?["file_path"]?.string { return "\(tool): \(path)" }
+        if let url = input?["url"]?.string { return "\(tool): \(url)" }
+        return nil
     }
 
     static func toolStatus(_ tool: String, input: [String: JSONValue]?) -> String {

@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusItem = StatusItemController(model: model, app: self)
         HotKeys.shared.register(keyCode: kVK_ANSI_A, modifiers: cmdKey | optionKey) { [weak self] in self?.togglePanel() }
+        HotKeys.shared.register(keyCode: kVK_ANSI_N, modifiers: cmdKey | optionKey) { [weak self] in self?.jumpToNextWaiting() }
         ensureHooks()
     }
 
@@ -48,6 +49,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // MARK: - Rows
+
+    private var lastJump: (key: SessionKey, at: Date)?
+
+    /// ⌥⌘N: opens the session that has waited on you longest; pressed again within a minute it
+    /// moves on to the next waiting one, cycling. With nothing waiting, the latest finished one.
+    func jumpToNextWaiting() {
+        let recent = lastJump.flatMap { Date().timeIntervalSince($0.at) < 60 ? $0.key : nil }
+        guard let session = model.store.nextAttention(after: recent) else {
+            model.showNotice("Nothing is waiting on you.")
+            return
+        }
+        lastJump = (session.key, Date())
+        focus(session)
+    }
 
     /// Opens the session. The row stays: only its close button (or a restart) removes it.
     func focus(_ session: Session) {

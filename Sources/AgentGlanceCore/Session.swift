@@ -41,6 +41,18 @@ public struct Session: Identifiable, Sendable, Equatable, Codable {
     /// True while the row shows as working only because background tasks the session started
     /// (background commands, async subagents) are still running after its turn ended.
     public var inBackground: Bool?
+    /// Subagents the session is waiting on in the foreground (`Agent` tool calls between their
+    /// PreToolUse and PostToolUse hooks).
+    public var foregroundAgents: Int?
+    /// Async subagents and background commands still running, from the transcript.
+    public var backgroundAgents: Int?
+    public var backgroundCommands: Int?
+    /// The full text behind a red or yellow status (the whole command, the question and its
+    /// choices), shown when the row is hovered.
+    public var detail: String?
+
+    /// Subagents running now, foreground and async.
+    public var runningAgents: Int { (foregroundAgents ?? 0) + (backgroundAgents ?? 0) }
 
     public var id: SessionKey { key }
 

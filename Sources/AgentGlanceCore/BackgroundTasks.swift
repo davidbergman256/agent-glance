@@ -10,6 +10,8 @@ public enum BackgroundTasks {
     public struct Scan: Sendable, Equatable {
         /// Running task id → when it was launched.
         public var running: [String: Date] = [:]
+        /// Which of the ids are async subagents (the rest are background commands).
+        public var agents: Set<String> = []
         /// Ids that finished (kept so a notification seen before its launch line still counts).
         public var finished: Set<String> = []
         /// Bytes of the transcript already read (always at a line boundary).
@@ -46,6 +48,7 @@ public enum BackgroundTasks {
                 ?? (result["status"] as? String == "async_launched" ? result["agentId"] as? String : nil)
             if let id, !scan.finished.contains(id) {
                 scan.running[id] = (obj["timestamp"] as? String).flatMap(parseDate) ?? Date()
+                if result["backgroundTaskId"] == nil { scan.agents.insert(id) }
             }
         }
         if isNotice {
@@ -87,8 +90,16 @@ public enum BackgroundTasks {
     /// an earlier process died with it) and with no completion notice. With no live process
     /// for the session, nothing is running.
     public static func running(_ scan: Scan, processStartedAt: Date?) -> Int {
-        guard let started = processStartedAt else { return 0 }
-        return scan.running.values.filter { $0 >= started.addingTimeInterval(-2) }.count
+        let c = counts(scan, processStartedAt: processStartedAt)
+        return c.agents + c.commands
+    }
+
+    /// The same, split into async subagents and background commands.
+    public static func counts(_ scan: Scan, processStartedAt: Date?) -> (agents: Int, commands: Int) {
+        guard let started = processStartedAt else { return (0, 0) }
+        let live = scan.running.filter { $0.value >= started.addingTimeInterval(-2) }.keys
+        let agents = live.filter { scan.agents.contains($0) }.count
+        return (agents, live.count - agents)
     }
 }
 

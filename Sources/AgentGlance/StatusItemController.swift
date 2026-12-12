@@ -60,6 +60,9 @@ final class StatusItemController: NSObject {
         let show = NSMenuItem(title: "Show panel", action: #selector(togglePanel), keyEquivalent: "a")
         show.keyEquivalentModifierMask = [.command, .option]
         menu.addItem(show)
+        let next = NSMenuItem(title: "Jump to next waiting session", action: #selector(jumpToNext), keyEquivalent: "n")
+        next.keyEquivalentModifierMask = [.command, .option]
+        menu.addItem(next)
         menu.addItem(NSMenuItem(title: "Compact view", action: #selector(toggleCompact), keyEquivalent: ""))
         menu.addItem(.separator())
         let header = NSMenuItem(title: "Sources", action: nil, keyEquivalent: "")
@@ -82,6 +85,7 @@ final class StatusItemController: NSObject {
     }
 
     @objc private func togglePanel() { app?.togglePanel() }
+    @objc private func jumpToNext() { app?.jumpToNextWaiting() }
     @objc private func toggleCompact() { app?.setCompact(!AppSettings.compactView) }
     @objc private func toggleLaunchAtLogin() { app?.toggleLaunchAtLogin() }
     @objc private func toggleSource(_ sender: NSMenuItem) {

@@ -21,6 +21,9 @@ final class AppModel {
     var transcript = ""
     /// Plan limits per provider (Claude, Codex), shown at the bottom of the open list.
     var usage: [Source: ProviderUsage] = [:]
+    /// The hovered row whose preview is open, and the agent's latest words per session.
+    var previewKey: SessionKey?
+    var previews: [SessionKey: String] = [:]
 
     @ObservationIgnored private var server: EventSocketServer?
     @ObservationIgnored private var maintenanceTimer: Timer?
@@ -128,6 +131,38 @@ final class AppModel {
         syncWatchers()
     }
 
+    /// Opens (or, with nil, closes) the hover preview under a row, reading the agent's
+    /// latest words from its transcript off the main thread.
+    func showPreview(_ key: SessionKey?) {
+        previewKey = key
+        guard let key, let session = store.sessions.first(where: { $0.key == key }),
+              let path = session.transcriptPath else { return }
+        Task.detached(priority: .userInitiated) {
+            let text = TranscriptPreview.lastAssistantText(path: path)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if let text { self.previews[key] = text } else { self.previews[key] = nil }
+            }
+        }
+    }
+
+    /// What the preview under a row shows: what a red or yellow row needs (unless the agent's
+    /// latest words already say it), then those words. Nil when there is nothing to show.
+    func preview(for session: Session) -> RowPreview? {
+        let said = previews[session.key].map(Self.dropBlankLines).flatMap { $0.isEmpty ? nil : $0 }
+        var need = session.state.needsUser ? session.detail.map(Self.dropBlankLines) : nil
+        if let n = need, n.isEmpty || said?.contains(n.split(separator: "\n").first.map(String.init) ?? n) == true {
+            need = nil
+        }
+        guard need != nil || said != nil else { return nil }
+        return RowPreview(need: need, said: said)
+    }
+
+    static func dropBlankLines(_ text: String) -> String {
+        text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+
     func showNotice(_ text: String) {
         notice = text
         noticeTask?.cancel()
@@ -216,7 +251,7 @@ final class AppModel {
         guard !backgroundSweepRunning else { return }
         let rows = store.sessions.compactMap { s -> (SessionKey, String, Bool)? in
             guard s.key.source == .claude, let path = s.transcriptPath else { return nil }
-            return (s.key, path, s.inBackground == true)
+            return (s.key, path, s.inBackground == true || s.backgroundAgents != nil || s.backgroundCommands != nil)
         }
         guard !rows.isEmpty else { return }
         backgroundSweepRunning = true
@@ -230,12 +265,14 @@ final class AppModel {
             }
             // Only ask `ps` which session processes are alive when some task looks unfinished.
             let starts = launched.isEmpty ? [:] : scans.processStarts()
-            let counts = launched.map { ($0.0, BackgroundTasks.running($0.1, processStartedAt: starts[$0.0.id])) }
-                + flagged.map { ($0, 0) }
+            let counts = launched.map { ($0.0, BackgroundTasks.counts($0.1, processStartedAt: starts[$0.0.id])) }
+                + flagged.map { ($0, (agents: 0, commands: 0)) }
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.backgroundSweepRunning = false
-                for (key, n) in counts { self.store.applyBackground(running: n, for: key, now: Date()) }
+                for (key, n) in counts {
+                    self.store.applyBackground(agents: n.agents, commands: n.commands, for: key, now: Date())
+                }
             }
         }
     }

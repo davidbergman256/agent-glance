@@ -28,6 +28,7 @@ struct BackgroundTasksTests {
         BackgroundTasks.update(&scan, path: try file([bash("b1"), agent("a1"), bash("b2"), notice("b2")]))
         #expect(Set(scan.running.keys) == ["b1", "a1"])
         #expect(BackgroundTasks.running(scan, processStartedAt: launchTime.addingTimeInterval(-60)) == 2)
+        #expect(BackgroundTasks.counts(scan, processStartedAt: launchTime.addingTimeInterval(-60)) == (1, 1))
     }
 
     @Test func failedAndStoppedTasksCountAsFinished() throws {
