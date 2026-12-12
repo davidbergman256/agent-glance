@@ -19,6 +19,8 @@ final class AppModel {
     /// The session being dictated into, and the live transcript (Task 9).
     var dictatingKey: SessionKey?
     var transcript = ""
+    /// Plan limits per provider (Claude, Codex), shown at the bottom of the open list.
+    var usage: [Source: ProviderUsage] = [:]
 
     @ObservationIgnored private var server: EventSocketServer?
     @ObservationIgnored private var maintenanceTimer: Timer?
@@ -26,6 +28,7 @@ final class AppModel {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private let watchers = TranscriptWatchers()
     @ObservationIgnored private let cloud = CloudPoller()
+    @ObservationIgnored let usagePoller = UsagePoller()
     @ObservationIgnored private var titleLookups: [SessionKey: Date] = [:]
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var titleWatch: FileWatch?
@@ -50,6 +53,9 @@ final class AppModel {
         }
         cloud.onProblem = { [weak self] problem in self?.cloudProblem = problem }
         if enabledSources.contains(.cloud) { cloud.start() }
+        usagePoller.sources = { [weak self] in self?.enabledSources ?? [] }
+        usagePoller.onUpdate = { [weak self] u in self?.usage[u.source] = u }
+        usagePoller.start()
         // Titles change in the Claude app's session records and Codex's index: react to those
         // files changing instead of polling.
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -70,6 +76,7 @@ final class AppModel {
         titleWatch?.stop()
         server?.stop()
         cloud.stop()
+        usagePoller.stop()
         saveTask?.cancel()
         Persistence.save(store.snapshot)
     }

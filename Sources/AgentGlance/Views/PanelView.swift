@@ -105,6 +105,9 @@ struct PanelView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
             }
+            if !usage.isEmpty {
+                UsageFooter(usage: usage)
+            }
         }
         .padding(Theme.listPadding)
         .frame(width: model.listWidth, alignment: .leading)
@@ -131,6 +134,13 @@ struct PanelView: View {
         .accessibilityLabel("Resize width")
     }
 
+    /// Claude (if Claude Code or cloud sessions are followed) then Codex.
+    private var usage: [ProviderUsage] {
+        let claudeOn = model.enabledSources.contains(.claude) || model.enabledSources.contains(.cloud)
+        return [claudeOn ? model.usage[.claude] : nil,
+                model.enabledSources.contains(.codex) ? model.usage[.codex] : nil].compactMap { $0 }
+    }
+
     private struct Section { let source: Source; let sessions: [Session] }
 
     private var sections: [Section] {
@@ -151,6 +161,7 @@ struct PanelView: View {
     private func hoverChanged(_ inside: Bool) {
         hoverTask?.cancel()
         if inside {
+            if !hovering { model.usagePoller.refreshIfStale() }
             withAnimation(Self.motion) { hovering = true }
             return
         }
