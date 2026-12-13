@@ -30,11 +30,9 @@ enum Theme {
     static let status = Font.system(size: 11, weight: .regular, design: .monospaced)
     static let heading = Font.system(size: 10.5, weight: .semibold, design: .monospaced)
 
-    /// The panel's glass (see `BackdropGlass`): a light blur that keeps the colors behind it
-    /// vivid, darkened just enough that text stays legible on any wallpaper.
-    static let glassBlur: Double = 16
-    static let glassSaturation: Double = 1.7
-    static let glassDarken: Double = 0.25
+    /// The panel's Liquid Glass: the standard variant, which bends and lights what's behind it
+    /// and keeps text legible on any wallpaper.
+    static let glass = Glass.regular
     /// Clear space around the glass inside the window, for its shadow.
     static let shadowMargin: CGFloat = 20
 

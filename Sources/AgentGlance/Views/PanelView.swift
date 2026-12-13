@@ -18,6 +18,7 @@ struct PanelView: View {
     /// Width when the current edge drag began; non-nil while resizing (keeps the list open).
     @State private var dragStartWidth: CGFloat?
     @State private var hoverTask: Task<Void, Never>?
+    @Namespace private var glass
     static let motion = Animation.smooth(duration: 0.3)
 
     private var expanded: Bool {
@@ -34,12 +35,13 @@ struct PanelView: View {
                     // Room around the glass for its shadow.
                     onSize(CGSize(width: size.width + 2 * Theme.shadowMargin, height: size.height + 2 * Theme.shadowMargin))
                 }
-            Group {
+            GlassEffectContainer {
                 if expanded {
                     list
                         .overlay(alignment: .trailing) { resizeHandle }
-                        .glassSurface(RoundedRectangle(cornerRadius: Theme.listCornerRadius, style: .continuous),
-                                      cornerRadius: Theme.listCornerRadius)
+                        .glassEffect(Theme.glass, in: .rect(cornerRadius: Theme.listCornerRadius, style: .continuous))
+                        .glassEffectID("surface", in: glass)
+                        .glassDepth(RoundedRectangle(cornerRadius: Theme.listCornerRadius, style: .continuous))
                         .transition(.asymmetric(
                             insertion: .scale(scale: 0.6, anchor: .topLeading).combined(with: .opacity),
                             removal: .scale(scale: 0.6, anchor: .topLeading).combined(with: .opacity)))
@@ -47,7 +49,9 @@ struct PanelView: View {
                     CompactPill(sessions: model.store.sessions) {
                         onMic(model.store.mostRecentAttention)
                     }
-                    .glassSurface(Capsule(), cornerRadius: .infinity)
+                    .glassEffect(Theme.glass.interactive(), in: .capsule)
+                    .glassEffectID("surface", in: glass)
+                    .glassDepth(Capsule())
                     .transition(.opacity)
                     .onTapGesture(perform: toggleCompact)
                 }
