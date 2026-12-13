@@ -13,18 +13,21 @@ struct SessionRow: View {
     var onClose: () -> Void = {}
     /// The pointer entered or left the status text (opens the row's preview).
     var onStatusHover: (Bool) -> Void = { _ in }
+    /// For a row halted by a usage limit: when that limit resets, for a countdown.
+    var limitResetsAt: Date?
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 8) {
-            CloseableDot(state: session.state, onClose: onClose)
+            CloseableDot(state: session.state, halted: session.halt != nil, onClose: onClose)
             Text(session.title)
                 .font(Theme.title)
+                .foregroundStyle(session.halt != nil ? .secondary : .primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(session.status)
+            statusText
                 .font(Theme.status)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -50,9 +53,25 @@ struct SessionRow: View {
     }
 }
 
+extension SessionRow {
+    /// The status, with a live countdown on a row stopped by a used-up limit.
+    @ViewBuilder var statusText: some View {
+        if session.halt == .usageLimit, let reset = limitResetsAt {
+            TimelineView(.periodic(from: .now, by: 15)) { context in
+                Text(reset > context.date
+                     ? "Limit · " + UsageLimits.countdownText(to: reset, now: context.date)
+                     : "Usage is back")
+            }
+        } else {
+            Text(session.status)
+        }
+    }
+}
+
 /// The row's state dot; under the pointer it becomes an × that closes the row.
 struct CloseableDot: View {
     let state: SessionState
+    var halted = false
     let onClose: () -> Void
     @State private var hovering = false
     @Environment(\.isMeasuringCopy) private var measuring
@@ -65,7 +84,7 @@ struct CloseableDot: View {
                     .foregroundStyle(.secondary)
                     .transition(.opacity)
             } else {
-                StatusDot(state: state)
+                StatusDot(state: state, halted: halted)
             }
         }
         .frame(width: 14, height: Theme.rowHeight)

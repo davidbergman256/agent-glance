@@ -7,6 +7,14 @@ public enum SessionState: String, Sendable, Equatable, Codable {
     public var needsUser: Bool { self == .permission || self == .question }
 }
 
+/// Why a turn stopped without finishing: no work is happening, though the row isn't done.
+public enum Halt: String, Sendable, Equatable, Codable {
+    /// The plan's usage limit ran out mid-turn.
+    case usageLimit
+    /// The turn ended on an error.
+    case error
+}
+
 public struct SessionKey: Hashable, Sendable, Codable {
     public let source: Source
     public let id: String
@@ -50,6 +58,8 @@ public struct Session: Identifiable, Sendable, Equatable, Codable {
     /// The full text behind a red or yellow status (the whole command, the question and its
     /// choices), shown when the row is hovered.
     public var detail: String?
+    /// Set when the last turn stopped on a usage limit or an error, until the next event.
+    public var halt: Halt?
 
     /// Subagents running now, foreground and async.
     public var runningAgents: Int { (foregroundAgents ?? 0) + (backgroundAgents ?? 0) }

@@ -4,16 +4,25 @@ import SwiftUI
 
 /// A 9 pt state dot. A working dot pulses its opacity with a Core Animation layer animation:
 /// it runs in the window server (no per-frame work in the app) and can't leak into layout.
+/// A halted session (stopped on a usage limit or an error) shows a hollow gray ring: nothing
+/// is running there, but it didn't finish either.
 struct StatusDot: View {
     let state: SessionState?
+    var halted = false
     var size: CGFloat = Theme.dotSize
     @Environment(\.isMeasuringCopy) private var measuring
 
     var body: some View {
-        DotLayerView(color: state.map(Theme.nsColor) ?? .tertiaryLabelColor,
-                     pulsing: state == .working && !measuring)
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
+        Group {
+            if halted {
+                Circle().strokeBorder(Color.secondary, lineWidth: 1.5)
+            } else {
+                DotLayerView(color: state.map(Theme.nsColor) ?? .tertiaryLabelColor,
+                             pulsing: state == .working && !measuring)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 

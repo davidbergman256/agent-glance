@@ -149,11 +149,27 @@ actor CloudClient {
 /// The claude CLI's saved login, read through `security` (the same way the CLI reads it, so
 /// macOS doesn't ask for keychain access).
 enum Credentials {
-    struct Token { let token: String; let expiresAt: Date?
+    struct Token: Equatable { let token: String; let expiresAt: Date?
         var expired: Bool { expiresAt.map { $0 < Date().addingTimeInterval(120) } ?? false }
     }
 
-    static func read() -> Token? {
+    /// A login to call claude.ai APIs with: the claude CLI's own (keychain) while it is
+    /// current, else the one the Claude app hands the Claude Code processes it runs.
+    static func read() -> Token? { candidates().first }
+
+    /// Every usable login, best first. The CLI's keychain login is only kept fresh while the
+    /// CLI itself is used; the Claude app renews its own and passes it to each Claude Code
+    /// process it starts (`CLAUDE_CODE_OAUTH_TOKEN`), so the newest such process has a current one.
+    static func candidates() -> [Token] {
+        var tokens: [Token] = []
+        if let cli = keychain(), !cli.expired { tokens.append(cli) }
+        for value in SessionProcesses.environmentValues("CLAUDE_CODE_OAUTH_TOKEN") where !tokens.contains(where: { $0.token == value }) {
+            tokens.append(Token(token: value, expiresAt: nil))
+        }
+        return tokens
+    }
+
+    static func keychain() -> Token? {
         guard let out = Shell.run("/usr/bin/security", ["find-generic-password", "-s", "Claude Code-credentials", "-w"], timeout: 10),
               let obj = (try? JSONSerialization.jsonObject(with: out)) as? [String: Any],
               let oauth = obj["claudeAiOauth"] as? [String: Any],

@@ -2,9 +2,10 @@ import AgentGlanceCore
 import Foundation
 
 /// Fetches Claude and Codex plan usage (the 5-hour and weekly limits) once a minute (Claude
-/// at most every 2 minutes, backing off when rate limited), using
-/// each tool's own saved login, read-only: the claude CLI's keychain item and Codex's
-/// `~/.codex/auth.json`. Neither login is ever refreshed or written here. When Codex's live
+/// backing off when rate limited), using each tool's own login, read-only: for Claude the
+/// claude CLI's keychain item while current, else the login the Claude app passes to its
+/// Claude Code processes; for Codex `~/.codex/auth.json`. No login is ever refreshed or
+/// written here. When Codex's live
 /// request fails, the limits Codex last wrote into its session logs are shown instead.
 @MainActor
 final class UsagePoller {
@@ -55,30 +56,39 @@ actor UsageClient {
         return URLSession(configuration: config)
     }()
 
-    /// Claude's usage endpoint is rate limited per login, and Claude Code itself reads it
-    /// too: ask at most every 2 minutes, and back off further after a 429.
+    /// Claude's usage endpoint is rate limited per account (Claude Code reads it too): ask at
+    /// most once a minute, and back off further after a 429.
     private var claudeNext = Date.distantPast
     private var claudeRateLimited = 0
-    static let claudeMinInterval: TimeInterval = 120
+    static let claudeMinInterval: TimeInterval = 60
 
     func claude() async -> [UsageWindow]? {
         guard Date() >= claudeNext else { return nil }
-        if claudeToken == nil || claudeToken!.expired { claudeToken = Credentials.read() }
-        guard let token = claudeToken?.token else { return nil }
-        var (data, code, retryAfter) = await getClaude(token)
-        if code == 401 || code == 403, let fresh = Credentials.read(), fresh.token != token {
-            claudeToken = fresh  // the CLI renewed its login since we read it
-            (data, code, retryAfter) = await getClaude(fresh.token)
-        }
-        if code == 429 {
-            claudeRateLimited += 1
-            claudeNext = Date() + UsageLimits.backoff(failures: claudeRateLimited, retryAfter: retryAfter)
-            return nil
-        }
-        guard code == 200, let windows = data.flatMap(UsageLimits.parseClaude) else { return nil }
-        claudeRateLimited = 0
         claudeNext = Date() + Self.claudeMinInterval
-        return windows
+        // The login that worked last time first, then the rest (CLI keychain, Claude app).
+        var tokens = Credentials.candidates()
+        if let last = claudeToken, let i = tokens.firstIndex(where: { $0.token == last.token }) {
+            tokens.insert(tokens.remove(at: i), at: 0)
+        }
+        for token in tokens.prefix(4) {
+            let (data, code, retryAfter) = await getClaude(token.token)
+            switch code {
+            case 200:
+                guard let windows = data.flatMap(UsageLimits.parseClaude) else { return nil }
+                claudeToken = token
+                claudeRateLimited = 0
+                return windows
+            case 401, 403:
+                continue  // an expired login: try the next one
+            case 429:
+                claudeRateLimited += 1
+                claudeNext = Date() + UsageLimits.backoff(failures: claudeRateLimited, retryAfter: retryAfter)
+                return nil
+            default:
+                return nil  // offline or a server error: try again next minute
+            }
+        }
+        return nil
     }
 
     private func getClaude(_ token: String) async -> (Data?, Int, TimeInterval?) {

@@ -116,7 +116,25 @@ final class AppModel {
         if session?.titleIsFinal == false || event.name == "UserPromptSubmit" || event.name == "Stop" {
             refreshTitle(key, transcriptPath: session?.transcriptPath, throttle: event.name != "Stop")
         }
+        if event.name == "Stop", let path = session?.transcriptPath { checkHalt(key, path: path) }
         syncWatchers()
+    }
+
+    /// A turn that `Stop`s on Claude Code's own error entry (out of usage, an API error) shows
+    /// as halted rather than done.
+    private func checkHalt(_ key: SessionKey, path: String) {
+        Task.detached(priority: .utility) {
+            guard let tail = TranscriptSignals.readTail(URL(fileURLWithPath: path), bytes: TranscriptSignals.reconcileTailBytes)
+            else { return }
+            let verdict = TranscriptSignals.turnState(tail: tail)
+            await MainActor.run { [weak self] in
+                switch verdict {
+                case .usageLimit(let message): self?.store.markHalted(key, .usageLimit, message: message, now: Date())
+                case .failed(let message): self?.store.markHalted(key, .error, message: message, now: Date())
+                default: break
+                }
+            }
+        }
     }
 
     private func syncWatchers() {
@@ -129,6 +147,12 @@ final class AppModel {
     func dismiss(_ key: SessionKey) {
         store.dismiss(key)
         syncWatchers()
+    }
+
+    /// When the provider's used-up limits all reset (the latest of them), if any is used up.
+    func limitResetsAt(for source: Source, now: Date = Date()) -> Date? {
+        let provider = usage[source == .codex ? .codex : .claude]
+        return provider?.windows.filter { $0.isExhausted(at: now) }.compactMap(\.resetsAt).max()
     }
 
     /// Opens (or, with nil, closes) the preview under a row.
@@ -154,7 +178,7 @@ final class AppModel {
     /// latest words already say it), then those words. Nil when there is nothing to show.
     func preview(for session: Session) -> RowPreview? {
         let said = previews[session.key].map(Self.dropBlankLines).flatMap { $0.isEmpty ? nil : $0 }
-        var need = session.state.needsUser ? session.detail.map(Self.dropBlankLines) : nil
+        var need = session.state.needsUser || session.halt != nil ? session.detail.map(Self.dropBlankLines) : nil
         if let n = need, n.isEmpty || said?.contains(n.split(separator: "\n").first.map(String.init) ?? n) == true {
             need = nil
         }
@@ -303,7 +327,7 @@ final class AppModel {
         sweepBackgroundTasks()
         let now = Date()
         let candidates = store.sessions.filter {
-            $0.key.source == .claude && $0.state != .done && $0.transcriptPath != nil && $0.inBackground != true
+            $0.key.source != .cloud && $0.state != .done && $0.transcriptPath != nil && $0.inBackground != true
                 && now.timeIntervalSince($0.updatedAt) > Self.quietBeforeCheck
         }
         let live = Set(candidates.map(\.key))
@@ -336,6 +360,8 @@ final class AppModel {
                     switch verdict {
                     case .ended: self.store.markTurnEnded(key, now: Date())
                     case .interrupted: self.store.markInterrupted(key, now: Date())
+                    case .usageLimit(let message): self.store.markHalted(key, .usageLimit, message: message, now: Date())
+                    case .failed(let message): self.store.markHalted(key, .error, message: message, now: Date())
                     case .unknown: break
                     }
                 }

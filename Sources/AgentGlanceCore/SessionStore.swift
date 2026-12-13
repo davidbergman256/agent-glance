@@ -115,6 +115,7 @@ public final class SessionStore {
             sessions[i].state = next.state
             sessions[i].status = Self.truncate(next.status)
             sessions[i].detail = next.state.needsUser ? next.detail : nil
+            sessions[i].halt = nil
             sessions[i].awaitingAnswer = next.awaitingAnswer
             sessions[i].waitingPerApp = nil
             sessions[i].inBackground = inBackground
@@ -235,6 +236,21 @@ public final class SessionStore {
             return waiting[(i + 1) % waiting.count]
         }
         return sessions.filter { $0.state == .done }.max { $0.updatedAt < $1.updatedAt }
+    }
+
+    /// Called when the transcript shows the turn stopped on a usage limit or an error (Codex
+    /// sends no hook then; Claude Code sends `Stop`, so a green row can be marked too).
+    public func markHalted(_ key: SessionKey, _ halt: Halt, message: String?, now: Date) {
+        guard let i = sessions.firstIndex(where: { $0.key == key }), !sessions[i].state.needsUser,
+              sessions[i].inBackground != true, sessions[i].halt != halt else { return }
+        sessions[i].state = .done
+        sessions[i].status = halt == .usageLimit ? "Hit usage limit" : "Stopped by an error"
+        sessions[i].halt = halt
+        sessions[i].detail = message
+        sessions[i].awaitingAnswer = false
+        sessions[i].foregroundAgents = nil
+        sessions[i].updatedAt = now
+        changed()
     }
 
     /// Called when the transcript shows the user denied a permission or stopped the turn.

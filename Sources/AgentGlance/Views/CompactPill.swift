@@ -12,7 +12,7 @@ struct CompactPill: View {
                 StatusDot(state: nil)
             }
             ForEach(sessions) { session in
-                StatusDot(state: session.state)
+                StatusDot(state: session.state, halted: session.halt != nil)
             }
             Rectangle()
                 .fill(.separator)

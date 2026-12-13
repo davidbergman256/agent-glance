@@ -3,8 +3,9 @@ import SwiftUI
 
 /// Plan limits at the bottom of the open list: one line per provider, each window as a
 /// small meter ("5h ▬▬── 13%"), laid out as a grid so the providers' meters line up in
-/// columns. A used-up limit shows a countdown to its reset in place of its bar ("2h 14m", or
-/// the weekday when it is a day or more away). Hover a meter for the exact reset time.
+/// columns. A used-up limit shows a clock and the time to its reset in place of its bar and
+/// number ("⟲ 2h 14m", or the weekday when a day or more away). Hover a meter for the exact
+/// reset time.
 struct UsageFooter: View {
     let usage: [ProviderUsage]
 
@@ -66,20 +67,27 @@ private struct UsageGrid: View {
             .foregroundStyle(.secondary)
             .opacity(opacity)
             .help(tip)
-        if bars {
-            if let reset = exhaustedReset(window) {
-                // A used-up limit: the countdown takes the bar's place at the bar's width, so
-                // no column moves.
+        if let reset = exhaustedReset(window) {
+            // A used-up limit: a clock and the time until it resets, in the slots of the bar
+            // and the number (they span both, so no column moves and nothing else is shown).
+            HStack(spacing: 3) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 9.5, weight: .semibold))
                 Text(UsageLimits.countdownText(to: reset, now: now))
-                    .foregroundStyle(Color(nsColor: .systemRed))
                     .monospacedDigit()
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .frame(width: Self.barWidth, alignment: .leading)
-                    .opacity(opacity)
-                    .help(tip)
-                    .accessibilityLabel("\(window.label) limit reached, resets \(UsageLimits.resetText(reset))")
-            } else {
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(Color(nsColor: .systemRed))
+            .padding(.trailing, 8)
+            .gridCellColumns(bars ? 2 : 1)
+            .gridCellAnchor(.leading)
+            .opacity(opacity)
+            .help(tip)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(window.label) limit reached, resets \(UsageLimits.resetText(reset))")
+        } else {
+            if bars {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.12))
                     Capsule().fill(color(window))
@@ -89,34 +97,20 @@ private struct UsageGrid: View {
                 .opacity(opacity)
                 .help(tip)
             }
-        }
-        value(window)
-            .gridColumnAlignment(.trailing)
-            .padding(.trailing, 8)
-            .opacity(opacity)
-            .help(tip)
-    }
-
-    /// Wide enough for the longest countdown ("12h 59m" scaled a little; usually "2h 14m").
-    static let barWidth: CGFloat = 40
-
-    private func exhaustedReset(_ window: UsageWindow) -> Date? {
-        window.isExhausted(at: now) ? window.resetsAt : nil
-    }
-
-    @ViewBuilder
-    private func value(_ window: UsageWindow) -> some View {
-        if !bars, let reset = exhaustedReset(window) {
-            // Numbers-only layout (narrow list): the countdown stands in for the number.
-            Text(UsageLimits.countdownText(to: reset, now: now))
-                .foregroundStyle(Color(nsColor: .systemRed))
-                .monospacedDigit()
-                .accessibilityLabel("\(window.label) limit reached, resets \(UsageLimits.resetText(reset))")
-        } else {
             Text("\(Int(window.percent(at: now).rounded()))%")
                 .foregroundStyle(window.percent(at: now) >= 75 ? color(window) : .primary)
                 .monospacedDigit()
+                .gridColumnAlignment(.trailing)
+                .padding(.trailing, 8)
+                .opacity(opacity)
+                .help(tip)
         }
+    }
+
+    static let barWidth: CGFloat = 30
+
+    private func exhaustedReset(_ window: UsageWindow) -> Date? {
+        window.isExhausted(at: now) ? window.resetsAt : nil
     }
 
     /// Claude's own meter turns warning at 75% and critical at 90%.

@@ -146,13 +146,41 @@ public enum SessionProcesses {
     /// `--session-id` first: a forked session's process has `--resume=<parent> --fork-session
     /// --session-id=<its own id>`.
     static let flags = ["--session-id=", "--session-id\0", "--resume=", "--resume\0"].map { Data($0.utf8) }
-    static let hostSessionVariable = Data("\0CLAUDE_CODE_HOST_SESSION_ID=".utf8)
+
+    /// A variable's value from a process's environment (it follows the arguments in
+    /// `KERN_PROCARGS2`).
+    public static func environmentValue(_ name: String, inArguments args: Data) -> String? {
+        guard let r = args.range(of: Data(("\0" + name + "=").utf8)) else { return nil }
+        let value = args[r.upperBound...].prefix { $0 != 0 }
+        return value.isEmpty ? nil : String(data: value, encoding: .utf8)
+    }
+
+    /// One environment variable of every process named `processName`, newest process first,
+    /// without repeats. The Claude app hands the Claude Code processes it runs a current login
+    /// this way (`CLAUDE_CODE_OAUTH_TOKEN`).
+    public static func environmentValues(_ name: String, processName: String = "claude") -> [String] {
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
+        let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        guard n > 0 else { return [] }
+        var found: [(Date, String)] = []
+        var procName = [CChar](repeating: 0, count: 64)
+        for pid in pids.prefix(Int(n)) where pid > 0 {
+            guard proc_name(pid, &procName, UInt32(procName.count)) > 0, String(cString: procName) == processName,
+                  let args = arguments(pid), let value = environmentValue(name, inArguments: args) else { continue }
+            var info = proc_bsdinfo()
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 else { continue }
+            found.append((Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec)), value))
+        }
+        var seen = Set<String>()
+        return found.sorted { $0.0 > $1.0 }.map(\.1).filter { seen.insert($0).inserted }
+    }
 
     /// The Claude app's id for the session a process serves (`local_<uuid>`), from its environment.
     public static func hostSessionId(inArguments args: Data) -> String? {
-        guard let r = args.range(of: hostSessionVariable) else { return nil }
-        let value = args[r.upperBound...].prefix { $0 != 0 }
-        guard let id = String(data: value, encoding: .utf8), id.hasPrefix("local_"), id.count < 100 else { return nil }
+        guard let id = environmentValue("CLAUDE_CODE_HOST_SESSION_ID", inArguments: args),
+              id.hasPrefix("local_"), id.count < 100 else { return nil }
         return id
     }
 
