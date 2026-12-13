@@ -85,6 +85,29 @@ struct BackgroundTasksTests {
         #expect(SessionProcesses.startTimes(processName: "bash")[id] == nil)
     }
 
+    @Test func forkedSessionUsesItsOwnId() {
+        let args = Data("claude\0--resume=d4552e54-6ee0-4fa5-b9e1-2f2e43663767\0--fork-session\0--session-id=8ac6bba5-808e-4d31-8deb-7622fa148153\0".utf8)
+        #expect(SessionProcesses.sessionId(inArguments: args) == "8ac6bba5-808e-4d31-8deb-7622fa148153")
+    }
+
+    @Test func appStartedProcessIsFoundThroughItsHostSession() throws {
+        // A process the Claude app started ahead of time: no id in its arguments, the app's
+        // session id in its environment.
+        let args = Data("claude\0--await-claim\0HOME=/x\0CLAUDE_CODE_HOST_SESSION_ID=local_19c6d36e-a3c3-4f2c-8d9d-38f0bc0073f7\0USER=y\0".utf8)
+        #expect(SessionProcesses.sessionId(inArguments: args) == nil)
+        #expect(SessionProcesses.hostSessionId(inArguments: args) == "local_19c6d36e-a3c3-4f2c-8d9d-38f0bc0073f7")
+
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rec-\(UUID().uuidString)")
+        let dir = root.appendingPathComponent("org/account")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data(#"{"cliSessionId":"3cadc0b9-ae23-4eb8-9e23-fa99989ce7e2","title":"x"}"#.utf8)
+            .write(to: dir.appendingPathComponent("local_19c6d36e-a3c3-4f2c-8d9d-38f0bc0073f7.json"))
+        #expect(ClaudeSessionIndex.cliSessionId(hostSessionId: "local_19c6d36e-a3c3-4f2c-8d9d-38f0bc0073f7", root: root)
+                == "3cadc0b9-ae23-4eb8-9e23-fa99989ce7e2")
+        #expect(ClaudeSessionIndex.cliSessionId(hostSessionId: "local_missing", root: root) == nil)
+    }
+
     @Test func psParsing() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let ps = """

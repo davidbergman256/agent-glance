@@ -104,7 +104,10 @@ public enum BackgroundTasks {
 }
 
 /// When each Claude Code session's process started, keyed by session id (found as
-/// `--resume=<id>` or `--session-id=<id>` in the process arguments).
+/// `--session-id=<id>` or `--resume=<id>` in the process arguments) and, for processes the
+/// Claude app starts ahead of time and hands a session later (no id in their arguments), by
+/// the app's own session id (`local_…`, from `CLAUDE_CODE_HOST_SESSION_ID` in their
+/// environment), which the app's session record maps to the session id.
 public enum SessionProcesses {
     /// Reads the process table directly (no `ps`): only processes named `claude` have their
     /// arguments read.
@@ -119,11 +122,13 @@ public enum SessionProcesses {
         for pid in pids.prefix(Int(n)) where pid > 0 {
             guard proc_name(pid, &name, UInt32(name.count)) > 0,
                   String(cString: name) == processName,
-                  let args = arguments(pid), let id = sessionId(inArguments: args) else { continue }
+                  let args = arguments(pid) else { continue }
+            let ids = [sessionId(inArguments: args), hostSessionId(inArguments: args)].compactMap { $0 }
+            guard !ids.isEmpty else { continue }
             var info = proc_bsdinfo()
             guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 else { continue }
             let start = Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec) + TimeInterval(info.pbi_start_tvusec) / 1e6)
-            out[id] = max(out[id] ?? .distantPast, start)  // newest process for the id
+            for id in ids { out[id] = max(out[id] ?? .distantPast, start) }  // newest process for the id
         }
         return out
     }
@@ -138,7 +143,18 @@ public enum SessionProcesses {
         return ok ? buf.prefix(size) : nil
     }
 
-    static let flags = ["--resume=", "--session-id=", "--resume\0", "--session-id\0"].map { Data($0.utf8) }
+    /// `--session-id` first: a forked session's process has `--resume=<parent> --fork-session
+    /// --session-id=<its own id>`.
+    static let flags = ["--session-id=", "--session-id\0", "--resume=", "--resume\0"].map { Data($0.utf8) }
+    static let hostSessionVariable = Data("\0CLAUDE_CODE_HOST_SESSION_ID=".utf8)
+
+    /// The Claude app's id for the session a process serves (`local_<uuid>`), from its environment.
+    public static func hostSessionId(inArguments args: Data) -> String? {
+        guard let r = args.range(of: hostSessionVariable) else { return nil }
+        let value = args[r.upperBound...].prefix { $0 != 0 }
+        guard let id = String(data: value, encoding: .utf8), id.hasPrefix("local_"), id.count < 100 else { return nil }
+        return id
+    }
 
     /// The session id after `--resume`/`--session-id` (as `--flag=<id>` or `--flag <id>`).
     public static func sessionId(inArguments args: Data) -> String? {

@@ -45,6 +45,28 @@ struct SubagentTests {
         #expect(row.status == "Done")
     }
 
+    @Test func subagentToolCallsAfterTheTurnDontFlipItToDone() throws {
+        store.apply(try event("UserPromptSubmit", prompt: "go"), now: t0)
+        store.applyBackground(agents: 2, commands: 0, for: key, now: t0)
+        // The transcript shows the main turn ended (no Stop hook reached the app).
+        store.markTurnEnded(key, now: t0)
+        #expect(row.state == .working)
+        #expect(row.inBackground == true)
+        #expect(row.status == "2 subagents")
+        // A subagent's tool call: still background work, so the turn check leaves it alone.
+        store.apply(try event("PreToolUse", tool: "WebSearch"), now: t0)
+        #expect(row.inBackground == true)
+        #expect(row.status == "2 subagents")
+        store.markTurnEnded(key, now: t0)
+        #expect(row.state == .working)
+        // A new prompt is a real turn again.
+        store.apply(try event("UserPromptSubmit", prompt: "more"), now: t0)
+        #expect(row.inBackground == nil)
+        store.applyBackground(agents: 0, commands: 0, for: key, now: t0)
+        store.markTurnEnded(key, now: t0)
+        #expect(row.state == .done)
+    }
+
     @Test func countDroppingToZeroMidTurnGoesBackToThinking() throws {
         store.apply(try event("UserPromptSubmit", prompt: "go"), now: t0)
         store.applyBackground(agents: 1, commands: 0, for: key, now: t0)

@@ -110,6 +110,29 @@ public enum ClaudeSessionIndex {
         return obj
     }
 
+    private static let hostMap = RecordCache()
+
+    /// The CLI session id a Claude app session (`local_<uuid>`) runs, read from its record
+    /// file and remembered (it never changes).
+    public static func cliSessionId(hostSessionId: String, root: URL = defaultRoot) -> String? {
+        let cacheKey = root.path + "|" + hostSessionId
+        if let known = hostMap.get(cacheKey) { return known.lastPathComponent }
+        let fm = FileManager.default
+        let name = hostSessionId + ".json"
+        let children = { (u: URL) in (try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? [] }
+        for org in children(root) {
+            for account in children(org) {
+                let url = account.appendingPathComponent(name)
+                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                      let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      let cli = obj["cliSessionId"] as? String, !cli.isEmpty else { continue }
+                hostMap.set(cacheKey, URL(fileURLWithPath: "/" + cli))
+                return cli
+            }
+        }
+        return nil
+    }
+
     /// The record file already found for this session, if any (no disk access).
     public static func knownRecordPath(cliSessionId: String, root: URL = defaultRoot) -> String? {
         cache.get(root.path + "|" + cliSessionId)?.standardizedFileURL.path

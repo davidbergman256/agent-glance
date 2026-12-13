@@ -269,7 +269,15 @@ final class AppModel {
             }
             // Only ask `ps` which session processes are alive when some task looks unfinished.
             let starts = launched.isEmpty ? [:] : scans.processStarts()
-            let counts = launched.map { ($0.0, BackgroundTasks.counts($0.1, processStartedAt: starts[$0.0.id])) }
+            // A process is found by the session id in its arguments, or, for one the Claude app
+            // started ahead of time, by the app session (`local_…`) whose record names this one.
+            var byCli = starts.filter { !$0.key.hasPrefix("local_") }
+            for (host, start) in starts where host.hasPrefix("local_") {
+                guard let cli = ClaudeSessionIndex.cliSessionId(hostSessionId: host) else { continue }
+                byCli[cli] = max(byCli[cli] ?? .distantPast, start)
+            }
+            func started(_ key: SessionKey) -> Date? { byCli[key.id] }
+            let counts = launched.map { ($0.0, BackgroundTasks.counts($0.1, processStartedAt: started($0.0))) }
                 + flagged.map { ($0, (agents: 0, commands: 0)) }
             await MainActor.run { [weak self] in
                 guard let self else { return }

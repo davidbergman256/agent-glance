@@ -97,6 +97,12 @@ public final class SessionStore {
             if next.state == .working, s.runningAgents > 0 {
                 next.status = Self.agentLabel(s.runningAgents)
             }
+            // After the turn ended, tool calls from async subagents are background work, not a
+            // new turn: keep the row marked as such (only a new prompt starts a turn).
+            if next.state == .working, s.inBackground == true, e.name == "PreToolUse" || e.name == "PostToolUse" {
+                next.status = Self.backgroundLabel(agents: s.runningAgents, commands: s.backgroundCommands ?? 0)
+                inBackground = true
+            }
             // The turn ended but async subagents or background commands still run.
             if next.state == .done, !next.awaitingAnswer,
                (s.backgroundAgents ?? 0) + (s.backgroundCommands ?? 0) > 0 {
@@ -248,8 +254,16 @@ public final class SessionStore {
     public func markTurnEnded(_ key: SessionKey, now: Date) {
         guard let i = sessions.firstIndex(where: { $0.key == key }), sessions[i].state == .working,
               !sessions[i].awaitingAnswer else { return }
-        sessions[i].state = .done
-        sessions[i].status = "Done"
+        let s = sessions[i]
+        if (s.backgroundAgents ?? 0) + (s.backgroundCommands ?? 0) > 0 {
+            // The turn is over but async subagents or background commands still run.
+            guard s.inBackground != true else { return }
+            sessions[i].status = Self.backgroundLabel(agents: s.backgroundAgents ?? 0, commands: s.backgroundCommands ?? 0)
+            sessions[i].inBackground = true
+        } else {
+            sessions[i].state = .done
+            sessions[i].status = "Done"
+        }
         sessions[i].updatedAt = now
         changed()
     }
