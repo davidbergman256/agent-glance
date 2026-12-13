@@ -85,6 +85,7 @@ final class AppModel {
 
     func stop() {
         titleWatch?.stop()
+        watchers.stopAll()
         server?.stop()
         cloud.stop()
         usagePoller.stop()
@@ -108,6 +109,8 @@ final class AppModel {
 
     func handle(_ event: HookEvent) {
         guard enabledSources.contains(event.source) else { return }
+        var event = event
+        if let pid = event.pid { event.processStartedAt = SessionProcesses.startTime(pid: pid) }
         let key = SessionKey(source: event.source, id: event.sessionId)
         store.apply(event, now: Date())
         let session = store.sessions.first { $0.key == key }
@@ -126,20 +129,16 @@ final class AppModel {
         Task.detached(priority: .utility) {
             guard let tail = TranscriptSignals.readTail(URL(fileURLWithPath: path), bytes: TranscriptSignals.reconcileTailBytes)
             else { return }
+            // Only why it stopped matters here: the Stop itself already ended the turn.
             let verdict = TranscriptSignals.turnState(tail: tail)
-            await MainActor.run { [weak self] in
-                switch verdict {
-                case .usageLimit(let message): self?.store.markHalted(key, .usageLimit, message: message, now: Date())
-                case .failed(let message): self?.store.markHalted(key, .error, message: message, now: Date())
-                default: break
-                }
-            }
+            guard verdict.isHalt else { return }
+            await MainActor.run { [weak self] in self?.store.applyTurnState(verdict, for: key, now: Date()) }
         }
     }
 
     private func syncWatchers() {
-        watchers.sync(store.sessions) { [weak self] key in
-            self?.store.markInterrupted(key, now: Date())
+        watchers.sync(store.sessions) { [weak self] key, writtenAt in
+            self?.store.markInterrupted(key, writtenAt: writtenAt, now: Date())
             self?.syncWatchers()
         }
     }
@@ -236,11 +235,8 @@ final class AppModel {
     private func titleSourcesChanged(_ paths: [String]) {
         let names = Set(paths.map { (($0 as NSString).lastPathComponent as NSString).replacingOccurrences(of: ".tmp", with: "") })
         let codexChanged = names.contains("session_index.jsonl")
-        let unknownRecord = names.contains { name in
-            name.hasPrefix("local_") && !store.sessions.contains {
-                ClaudeSessionIndex.knownRecordPath(cliSessionId: $0.key.id).map { ($0 as NSString).lastPathComponent } == name
-            }
-        }
+        // A record file not seen before may belong to a row whose record wasn't found yet.
+        let unknownRecord = ClaudeSessionIndex.recordFilesChanged(Array(names))
         for s in store.sessions {
             switch s.key.source {
             case .codex where codexChanged:
@@ -277,9 +273,9 @@ final class AppModel {
     private var backgroundSweepRunning = false
     private func sweepBackgroundTasks() {
         guard !backgroundSweepRunning else { return }
-        let rows = store.sessions.compactMap { s -> (SessionKey, String, Bool)? in
+        let rows = store.sessions.compactMap { s -> (SessionKey, String, Bool, Date?)? in
             guard s.key.source == .claude, let path = s.transcriptPath else { return nil }
-            return (s.key, path, s.inBackground == true || s.backgroundAgents != nil || s.backgroundCommands != nil)
+            return (s.key, path, s.inBackground == true || s.backgroundWork > 0, s.pidStartedAt)
         }
         guard !rows.isEmpty else { return }
         backgroundSweepRunning = true
@@ -287,21 +283,20 @@ final class AppModel {
         Task.detached(priority: .utility) {
             var launched: [(SessionKey, BackgroundTasks.Scan)] = []
             var flagged: [SessionKey] = []
-            for (key, path, inBackground) in rows {
+            var hookProcess: [String: Date] = [:]
+            for (key, path, inBackground, pidStartedAt) in rows {
+                hookProcess[key.id] = pidStartedAt
                 let scan = scans.update(key: key, path: path)
                 if !scan.running.isEmpty { launched.append((key, scan)) } else if inBackground { flagged.append(key) }
             }
-            // Only ask `ps` which session processes are alive when some task looks unfinished.
-            let starts = launched.isEmpty ? [:] : scans.processStarts()
-            // A process is found by the session id in its arguments, or, for one the Claude app
-            // started ahead of time, by the app session (`local_…`) whose record names this one.
-            var byCli = starts.filter { !$0.key.hasPrefix("local_") }
-            for (host, start) in starts where host.hasPrefix("local_") {
-                guard let cli = ClaudeSessionIndex.cliSessionId(hostSessionId: host) else { continue }
-                byCli[cli] = max(byCli[cli] ?? .distantPast, start)
+            // Only read the process table when some task looks unfinished.
+            let started = launched.isEmpty ? [:] : SessionProcesses.bySession(scans.processStarts()) {
+                ClaudeSessionIndex.cliSessionId(hostSessionId: $0)
             }
-            func started(_ key: SessionKey) -> Date? { byCli[key.id] }
-            let counts = launched.map { ($0.0, BackgroundTasks.counts($0.1, processStartedAt: started($0.0))) }
+            // Terminal sessions carry no id in their arguments: the hook's process stands in.
+            let counts = launched.map {
+                ($0.0, BackgroundTasks.counts($0.1, processStartedAt: started[$0.0.id] ?? hookProcess[$0.0.id]))
+            }
                 + flagged.map { ($0, (agents: 0, commands: 0)) }
             await MainActor.run { [weak self] in
                 guard let self else { return }
@@ -309,6 +304,19 @@ final class AppModel {
                 for (key, n) in counts {
                     self.store.applyBackground(agents: n.agents, commands: n.commands, for: key, now: Date())
                 }
+            }
+        }
+    }
+
+    /// A row still working or waiting whose agent process has exited (window closed, crash,
+    /// killed, or Agent Glance wasn't running when it ended): one syscall per such row.
+    private func endRowsOfExitedProcesses() {
+        for s in store.sessions where s.state != .done || s.inBackground == true {
+            guard let pid = s.pid, let started = s.pidStartedAt else { continue }
+            // Gone, or the number now belongs to a newer process.
+            guard let current = SessionProcesses.startTime(pid: pid), abs(current.timeIntervalSince(started)) < 1 else {
+                store.processEnded(s.key, now: Date())
+                continue
             }
         }
     }
@@ -324,6 +332,7 @@ final class AppModel {
                 refreshTitle(s.key, transcriptPath: s.transcriptPath, throttle: false)
             }
         }
+        endRowsOfExitedProcesses()
         sweepBackgroundTasks()
         let now = Date()
         let candidates = store.sessions.filter {
@@ -336,7 +345,7 @@ final class AppModel {
         let checked = checkedTranscripts
         let quiet = Self.quietBeforeCheck
         Task.detached(priority: .utility) {
-            var verdicts: [(SessionKey, TranscriptSignals.TurnState)] = []
+            var verdicts: [(SessionKey, (state: TranscriptSignals.TurnState, date: Date?))] = []
             var seen: [SessionKey: (Date, UInt64)] = [:]
             for s in candidates {
                 guard let path = s.transcriptPath,
@@ -351,20 +360,12 @@ final class AppModel {
                 if let prev = checked[s.key], prev.0 == modified, prev.1 == size { continue }  // unchanged
                 guard let tail = TranscriptSignals.readTail(URL(fileURLWithPath: path), bytes: TranscriptSignals.reconcileTailBytes)
                 else { continue }
-                verdicts.append((s.key, TranscriptSignals.turnState(tail: tail)))
+                verdicts.append((s.key, TranscriptSignals.lastTurnEntry(tail: tail)))
             }
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.checkedTranscripts.merge(seen) { _, new in new }
-                for (key, verdict) in verdicts {
-                    switch verdict {
-                    case .ended: self.store.markTurnEnded(key, now: Date())
-                    case .interrupted: self.store.markInterrupted(key, now: Date())
-                    case .usageLimit(let message): self.store.markHalted(key, .usageLimit, message: message, now: Date())
-                    case .failed(let message): self.store.markHalted(key, .error, message: message, now: Date())
-                    case .unknown: break
-                    }
-                }
+                for (key, v) in verdicts { self.store.applyTurnState(v.state, writtenAt: v.date, for: key, now: Date()) }
                 self.syncWatchers()
             }
         }

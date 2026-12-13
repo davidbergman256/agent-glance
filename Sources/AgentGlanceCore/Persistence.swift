@@ -20,6 +20,20 @@ public enum Persistence {
             self.dismissedCloud = dismissedCloud
             self.cloudSince = cloudSince
         }
+
+        /// Rows are read one by one: one that can't be read is dropped, not the whole table.
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            bootTime = try c.decode(Double.self, forKey: .bootTime)
+            sessions = ((try? c.decode([Lenient<Session>].self, forKey: .sessions)) ?? []).compactMap(\.value)
+            dismissedCloud = (try? c.decodeIfPresent([String: Date].self, forKey: .dismissedCloud)) ?? [:]
+            cloudSince = try? c.decodeIfPresent(Date.self, forKey: .cloudSince)
+        }
+    }
+
+    private struct Lenient<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
     }
 
     /// When this Mac last booted, in seconds since 1970.
@@ -39,12 +53,18 @@ public enum Persistence {
     }
 
     /// The saved rows, or nil when there are none or they are from before the last restart.
+    /// A file that can't be read at all is moved aside (`sessions.unreadable.json`) rather
+    /// than overwritten by the next save.
     public static func load(from url: URL = defaultURL, bootTime: Double = bootTime()) -> Snapshot? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
-        guard let snapshot = try? decoder.decode(Snapshot.self, from: data),
-              abs(snapshot.bootTime - bootTime) < 2 else { return nil }
-        return snapshot
+        guard let snapshot = try? decoder.decode(Snapshot.self, from: data) else {
+            let aside = url.deletingPathExtension().appendingPathExtension("unreadable.json")
+            try? FileManager.default.removeItem(at: aside)
+            try? FileManager.default.moveItem(at: url, to: aside)
+            return nil
+        }
+        return abs(snapshot.bootTime - bootTime) < 2 ? snapshot : nil
     }
 }

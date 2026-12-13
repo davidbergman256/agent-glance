@@ -6,10 +6,8 @@ import Foundation
 /// waiting, every 3 s otherwise (one request is ~140 ms and ~20 KB). Failures back off up to a
 /// minute, and a 429's Retry-After is honored.
 ///
-/// It signs in with the `claude` command-line tool's own saved login (keychain item
-/// "Claude Code-credentials"), read-only. When that login has expired it asks the CLI to
-/// renew it (`claude mcp list` renews as a side effect), so the CLI stays the only thing that
-/// ever writes its credentials.
+/// It signs in read-only with a login Claude already keeps current (see `Credentials`) and
+/// never renews or writes one itself.
 @MainActor
 final class CloudPoller {
     private var loop: Task<Void, Never>?
@@ -73,9 +71,10 @@ struct CloudProblem: Error {
 }
 
 actor CloudClient {
-    private var lastRenewAttempt: Date?
-    private var cached: Credentials.Token?
-    static let renewCooldown: TimeInterval = 5 * 60
+    /// The login that worked last, and the account's organization (read from `~/.claude.json`
+    /// once, not on every poll).
+    private var token: String?
+    private var org: String?
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
@@ -84,28 +83,21 @@ actor CloudClient {
     }()
 
     func list() async -> Result<[CloudSession], CloudProblem> {
-        if cached == nil || cached!.expired { cached = Credentials.read() }
-        guard var creds = cached else {
-            return .failure(CloudProblem(message: "Cloud: sign in with the claude CLI (run `claude` once)"))
-        }
-        if creds.expired, renewIfAllowed(), let fresh = Credentials.read() { creds = fresh; cached = fresh }
-        guard let org = Credentials.organizationId() else {
+        if org == nil { org = Credentials.organizationId() }
+        guard let org else {
             return .failure(CloudProblem(message: "Cloud: no Claude organization in ~/.claude.json"))
         }
-        var result = await fetch(token: creds.token, org: org)
-        if case .failure(.unauthorized) = result {
-            // Maybe the CLI already renewed (its token in the keychain changed); else ask it to.
-            if let fresh = Credentials.read(), fresh.token != creds.token {
-                cached = fresh
-                result = await fetch(token: fresh.token, org: org)
-            } else if renewIfAllowed(), let fresh = Credentials.read() {
-                cached = fresh
-                result = await fetch(token: fresh.token, org: org)
-            }
+        guard let (result, login) = await Credentials.firstAccepted(remembered: token, attempt: { await self.fetch(token: $0, org: org) },
+                                                                     refused: { if case .failure(.unauthorized) = $0 { true } else { false } })
+        else {
+            token = nil
+            self.org = nil  // maybe signed in to another account since
+            return .failure(CloudProblem(message: "Cloud: no current Claude login (open the Claude app, or run `claude`)"))
         }
+        token = login
         switch result {
         case .success(let rows): return .success(rows)
-        case .failure(.unauthorized): return .failure(CloudProblem(message: "Cloud: the claude CLI login expired; run `claude` once"))
+        case .failure(.unauthorized): return .failure(CloudProblem(message: "Cloud: login refused"))
         case .failure(.other(let text)): return .failure(CloudProblem(message: "Cloud: \(text)"))
         case .failure(.rateLimited(let after)): return .failure(CloudProblem(message: "Cloud: rate limited, retrying", retryAfter: after))
         }
@@ -133,17 +125,6 @@ actor CloudClient {
             return .failure(.other("offline"))
         }
     }
-
-    /// Runs the CLI so it renews its own login. At most once every few minutes. True when it
-    /// ran: the login is worth re-reading even if the command itself failed (for example
-    /// because one of the user's MCP servers didn't start), since renewal happens first.
-    private func renewIfAllowed() -> Bool {
-        if let last = lastRenewAttempt, Date().timeIntervalSince(last) < Self.renewCooldown { return false }
-        lastRenewAttempt = Date()
-        guard let claude = Credentials.claudeExecutable() else { return false }
-        _ = Shell.run(claude, ["mcp", "list"], timeout: 90, capture: false)
-        return true
-    }
 }
 
 /// The claude CLI's saved login, read through `security` (the same way the CLI reads it, so
@@ -156,6 +137,22 @@ enum Credentials {
     /// A login to call claude.ai APIs with: the claude CLI's own (keychain) while it is
     /// current, else the one the Claude app hands the Claude Code processes it runs.
     static func read() -> Token? { candidates().first }
+
+    /// Runs `attempt` with the login that worked last; only when that one is refused (or there
+    /// is none yet) reads the others (keychain, process table) and tries them in turn. Returns
+    /// the first answer that isn't a refusal, with the login that got it; nil if all refused.
+    static func firstAccepted<T>(remembered: String?, isolation: isolated (any Actor)? = #isolation,
+                                 attempt: (String) async -> T, refused: (T) -> Bool) async -> (T, String)? {
+        if let remembered {
+            let result = await attempt(remembered)
+            if !refused(result) { return (result, remembered) }
+        }
+        for login in candidates().prefix(4) where login.token != remembered {
+            let result = await attempt(login.token)
+            if !refused(result) { return (result, login.token) }
+        }
+        return nil
+    }
 
     /// Every usable login, best first. The CLI's keychain login is only kept fresh while the
     /// CLI itself is used; the Claude app renews its own and passes it to each Claude Code
@@ -185,26 +182,19 @@ enum Credentials {
               let account = obj["oauthAccount"] as? [String: Any] else { return nil }
         return account["organizationUuid"] as? String
     }
-
-    static func claudeExecutable() -> String? {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return ["\(home)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude", "\(home)/.claude/local/claude"]
-            .first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
 }
 
 enum Shell {
     private final class Box: @unchecked Sendable { var data = Data() }
 
-    /// Runs a program and returns its standard output (empty when `capture` is false), or nil
-    /// if it failed or timed out.
-    static func run(_ path: String, _ args: [String], timeout: TimeInterval, capture: Bool = true) -> Data? {
+    /// Runs a program and returns its standard output, or nil if it failed or timed out.
+    static func run(_ path: String, _ args: [String], timeout: TimeInterval) -> Data? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = args
         process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-        let out = capture ? Pipe() : nil
-        process.standardOutput = out ?? FileHandle.nullDevice
+        let out = Pipe()
+        process.standardOutput = out
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
         let finished = DispatchSemaphore(value: 0)
@@ -212,12 +202,10 @@ enum Shell {
         do { try process.run() } catch { return nil }
         let box = Box()
         let reading = DispatchGroup()
-        if let out {
-            reading.enter()
-            DispatchQueue.global(qos: .utility).async {
-                box.data = out.fileHandleForReading.readDataToEndOfFile()
-                reading.leave()
-            }
+        reading.enter()
+        DispatchQueue.global(qos: .utility).async {
+            box.data = out.fileHandleForReading.readDataToEndOfFile()
+            reading.leave()
         }
         if finished.wait(timeout: .now() + timeout) == .timedOut {
             process.terminate()

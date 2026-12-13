@@ -9,7 +9,10 @@ public final class EventSocketServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "agentglance.socket")
     private var listenFD: Int32 = -1
     private var source: DispatchSourceRead?
-    static let maxMessage = 1 << 20
+    /// The hook keeps payloads up to 8 MB; the envelope adds a few bytes.
+    static let maxMessage = (8 << 20) + 4096
+    /// How long one connection may take in all: a client that stalls can't hold up the rest.
+    static let clientDeadline: TimeInterval = 1
 
     public init(path: URL, onEvent: @escaping @Sendable (HookEvent) -> Void) throws {
         self.path = path
@@ -33,7 +36,7 @@ public final class EventSocketServer: @unchecked Sendable {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard bound == 0, listen(fd, 16) == 0 else {
+        guard bound == 0, listen(fd, SOMAXCONN) == 0 else {
             let err = errno
             close(fd)
             throw POSIXError(.init(rawValue: err) ?? .EIO)
@@ -43,35 +46,48 @@ public final class EventSocketServer: @unchecked Sendable {
     }
 
     public func start() {
-        let src = DispatchSource.makeReadSource(fileDescriptor: listenFD, queue: queue)
-        src.setEventHandler { [weak self] in self?.acceptOne() }
+        guard source == nil, listenFD >= 0 else { return }
+        // The handlers only ever see this fd, never `self.listenFD`, and the fd is closed only
+        // once the source is fully cancelled, so a restart can't hand them a reused number.
+        let fd = listenFD
+        let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        let onEvent = onEvent
+        src.setEventHandler { Self.acceptOne(fd, onEvent: onEvent) }
+        src.setCancelHandler { close(fd) }
         source = src
         src.resume()
     }
 
     public func stop() {
-        source?.cancel()
+        if let source {
+            source.cancel()  // closes the fd
+        } else if listenFD >= 0 {
+            close(listenFD)
+        }
         source = nil
-        if listenFD >= 0 { close(listenFD) }
         listenFD = -1
         unlink(path.path)
     }
 
-    private func acceptOne() {
+    /// One hook message per connection, read to EOF. Connections are taken one at a time, in
+    /// order, so a session's events are applied in the order its hooks ran.
+    private static func acceptOne(_ listenFD: Int32, onEvent: @Sendable (HookEvent) -> Void) {
         let client = accept(listenFD, nil, nil)
         guard client >= 0 else { return }
-        var tv = timeval(tv_sec: 1, tv_usec: 0)
+        defer { close(client) }
+        var tv = timeval(tv_sec: 0, tv_usec: 250_000)
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var nosigpipe: Int32 = 1
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, socklen_t(MemoryLayout<Int32>.size))
+        let deadline = Date().addingTimeInterval(clientDeadline)
         var data = Data()
-        var buf = [UInt8](repeating: 0, count: 16 * 1024)
-        while data.count < Self.maxMessage {
+        var buf = [UInt8](repeating: 0, count: 64 * 1024)
+        while data.count < maxMessage, Date() < deadline {
             let n = read(client, &buf, buf.count)
-            if n <= 0 { break }
-            data.append(buf, count: n)
+            if n > 0 { data.append(buf, count: n); continue }
+            if n < 0, errno == EAGAIN || errno == EINTR { continue }  // a slow writer: until the deadline
+            break  // EOF or an error
         }
-        close(client)
-        if let event = try? JSONDecoder().decode(HookEvent.self, from: data) {
-            onEvent(event)
-        }
+        if let event = try? JSONDecoder().decode(HookEvent.self, from: data) { onEvent(event) }
     }
 }

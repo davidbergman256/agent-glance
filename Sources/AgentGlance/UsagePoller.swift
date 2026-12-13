@@ -5,8 +5,8 @@ import Foundation
 /// backing off when rate limited), using each tool's own login, read-only: for Claude the
 /// claude CLI's keychain item while current, else the login the Claude app passes to its
 /// Claude Code processes; for Codex `~/.codex/auth.json`. No login is ever refreshed or
-/// written here. When Codex's live
-/// request fails, the limits Codex last wrote into its session logs are shown instead.
+/// written here. When Codex's live request fails, the limits Codex last wrote into its
+/// session logs are shown instead.
 @MainActor
 final class UsagePoller {
     private var loop: Task<Void, Never>?
@@ -48,7 +48,8 @@ final class UsagePoller {
 }
 
 actor UsageClient {
-    private var claudeToken: Credentials.Token?
+    /// The login that worked last (the keychain and process table are read only when it stops).
+    private var claudeToken: String?
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
@@ -65,30 +66,21 @@ actor UsageClient {
     func claude() async -> [UsageWindow]? {
         guard Date() >= claudeNext else { return nil }
         claudeNext = Date() + Self.claudeMinInterval
-        // The login that worked last time first, then the rest (CLI keychain, Claude app).
-        var tokens = Credentials.candidates()
-        if let last = claudeToken, let i = tokens.firstIndex(where: { $0.token == last.token }) {
-            tokens.insert(tokens.remove(at: i), at: 0)
+        guard let ((data, code, retryAfter), login) = await Credentials.firstAccepted(
+            remembered: claudeToken, attempt: { await self.getClaude($0) }, refused: { $0.1 == 401 || $0.1 == 403 })
+        else { claudeToken = nil; return nil }
+        claudeToken = login
+        switch code {
+        case 200:
+            claudeRateLimited = 0
+            return data.flatMap(UsageLimits.parseClaude)
+        case 429:
+            claudeRateLimited += 1
+            claudeNext = Date() + UsageLimits.backoff(failures: claudeRateLimited, retryAfter: retryAfter)
+            return nil
+        default:
+            return nil  // offline or a server error: try again next minute
         }
-        for token in tokens.prefix(4) {
-            let (data, code, retryAfter) = await getClaude(token.token)
-            switch code {
-            case 200:
-                guard let windows = data.flatMap(UsageLimits.parseClaude) else { return nil }
-                claudeToken = token
-                claudeRateLimited = 0
-                return windows
-            case 401, 403:
-                continue  // an expired login: try the next one
-            case 429:
-                claudeRateLimited += 1
-                claudeNext = Date() + UsageLimits.backoff(failures: claudeRateLimited, retryAfter: retryAfter)
-                return nil
-            default:
-                return nil  // offline or a server error: try again next minute
-            }
-        }
-        return nil
     }
 
     private func getClaude(_ token: String) async -> (Data?, Int, TimeInterval?) {

@@ -24,6 +24,16 @@ public struct SessionKey: Hashable, Sendable, Codable {
     }
 }
 
+/// A question still waiting on the user, as the row shows it.
+public struct Ask: Sendable, Equatable, Codable {
+    public var status: String
+    public var detail: String?
+    public init(status: String, detail: String?) {
+        self.status = status
+        self.detail = detail
+    }
+}
+
 public struct Session: Identifiable, Sendable, Equatable, Codable {
     public var key: SessionKey
     public var title: String
@@ -60,9 +70,41 @@ public struct Session: Identifiable, Sendable, Equatable, Codable {
     public var detail: String?
     /// Set when the last turn stopped on a usage limit or an error, until the next event.
     public var halt: Halt?
+    /// While red because of a `PermissionRequest`: which tool call it is for (`SessionStore.toolKey`).
+    /// Tool calls from other subagents leave the row red; this one's own events clear it.
+    public var permissionFor: String?
+    /// When the current turn's prompt arrived (an interrupt written before it is old news).
+    public var turnStartedAt: Date?
+    /// A question Codex asked without waiting (`request_user_input_async`): its card keeps
+    /// waiting while the agent works on, so the row turns yellow again when the turn ends.
+    public var pendingAsk: Ask?
+    /// The agent's process (from the hook) and when it started, to notice it ending.
+    public var pid: Int32?
+    public var pidStartedAt: Date?
 
     /// Subagents running now, foreground and async.
     public var runningAgents: Int { (foregroundAgents ?? 0) + (backgroundAgents ?? 0) }
+    /// Async subagents and background commands still running.
+    public var backgroundWork: Int { (backgroundAgents ?? 0) + (backgroundCommands ?? 0) }
+    /// The last turn stopped on a usage limit or an error and nothing has happened since.
+    public var isHalted: Bool { halt != nil && state == .done }
+
+    /// The row stops working: done, with nothing left pending. The one way every path (a
+    /// finished turn, Esc, a denied permission, a used-up limit, the process ending) ends a
+    /// row, so none of them can leave a stale flag behind.
+    public mutating func finish(_ status: String, halt: Halt? = nil, detail: String? = nil, at now: Date) {
+        state = .done
+        self.status = status
+        self.halt = halt
+        self.detail = detail
+        awaitingAnswer = false
+        waitingPerApp = nil
+        inBackground = nil
+        foregroundAgents = nil
+        permissionFor = nil
+        pendingAsk = nil
+        updatedAt = now
+    }
 
     public var id: SessionKey { key }
 
@@ -80,5 +122,37 @@ public struct Session: Identifiable, Sendable, Equatable, Codable {
         self.firstPrompt = firstPrompt
         self.titleIsFinal = titleIsFinal
         self.cloudActivity = cloudActivity
+    }
+}
+
+extension Session {
+    /// Lenient: every field but the key may be missing or unknown (a row saved by an older or
+    /// newer build), so one odd field never costs the row.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func get<T: Decodable>(_ key: CodingKeys) -> T? { (try? c.decodeIfPresent(T.self, forKey: key)) ?? nil }
+        self.init(key: try c.decode(SessionKey.self, forKey: .key),
+                  title: get(.title) ?? "Session",
+                  state: (get(.state) as String?).flatMap(SessionState.init(rawValue:)) ?? .done,
+                  status: get(.status) ?? "",
+                  updatedAt: get(.updatedAt) ?? Date(),
+                  transcriptPath: get(.transcriptPath),
+                  awaitingAnswer: get(.awaitingAnswer) ?? false,
+                  cwd: get(.cwd),
+                  firstPrompt: get(.firstPrompt),
+                  titleIsFinal: get(.titleIsFinal) ?? false,
+                  cloudActivity: get(.cloudActivity))
+        waitingPerApp = get(.waitingPerApp)
+        inBackground = get(.inBackground)
+        foregroundAgents = get(.foregroundAgents)
+        backgroundAgents = get(.backgroundAgents)
+        backgroundCommands = get(.backgroundCommands)
+        detail = get(.detail)
+        halt = (get(.halt) as String?).flatMap(Halt.init(rawValue:))
+        permissionFor = get(.permissionFor)
+        turnStartedAt = get(.turnStartedAt)
+        pendingAsk = get(.pendingAsk)
+        pid = get(.pid)
+        pidStartedAt = get(.pidStartedAt)
     }
 }

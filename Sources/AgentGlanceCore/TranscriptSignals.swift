@@ -20,6 +20,14 @@ public enum TranscriptSignals {
         case failed(String)
         /// Still mid-turn, or nothing readable.
         case unknown
+
+        /// The turn stopped without finishing (a used-up limit or an error).
+        public var isHalt: Bool {
+            switch self {
+            case .usageLimit, .failed: true
+            default: false
+            }
+        }
     }
 
     /// True when the newest user/assistant entry is the interrupt marker or a rejected tool use.
@@ -27,31 +35,58 @@ public enum TranscriptSignals {
         turnState(tail: tail) == .interrupted
     }
 
-    public static func turnState(tail: Data) -> TurnState {
+    /// The newest turn entry is an interrupt (Esc, or a denied permission).
+    public struct Interruption: Sendable, Equatable {
+        /// When it was written, from the entry's own `timestamp` (nil if it has none).
+        public let date: Date?
+    }
+
+    public static func interruption(tail: Data) -> Interruption? {
+        let (state, date) = lastTurnEntry(tail: tail)
+        return state == .interrupted ? Interruption(date: date) : nil
+    }
+
+    public static func turnState(tail: Data) -> TurnState { lastTurnEntry(tail: tail).state }
+
+    /// Lines worth decoding: the big records around a turn (attachments, the desktop app's
+    /// request records) carry none of these, so they are skipped without parsing.
+    static let turnMarkers = [#""user""#, #""assistant""#, #""event_msg""#].map { Data($0.utf8) }
+
+    /// What the newest entry that settles (or continues) a turn says, and when it was written.
+    public static func lastTurnEntry(tail: Data) -> (state: TurnState, date: Date?) {
         for line in tail.split(separator: UInt8(ascii: "\n")).reversed() {
-            guard let obj = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
-                  let type = obj["type"] as? String else { continue }
-            if type == "event_msg", let codex = codexTurnState(obj["payload"] as? [String: Any]) { return codex }
-            guard type == "user" || type == "assistant" else { continue }
-            if type == "assistant" {
-                // Claude Code's own error entry: {"isApiErrorMessage":true,"error":"rate_limit",
-                // "message":{"content":[{"text":"You've hit your 5-hour limit · resets 12:10pm"}]}}
-                if obj["isApiErrorMessage"] as? Bool == true {
-                    let parts = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
-                    let text = parts.compactMap { $0["text"] as? String }.joined(separator: " ")
-                    if obj["error"] as? String == "rate_limit" || isUsageLimit(text) { return .usageLimit(text) }
-                    return .failed(text)
-                }
-                let reason = (obj["message"] as? [String: Any])?["stop_reason"] as? String
-                return reason == "end_turn" || reason == "stop_sequence" ? .ended : .unknown
+            guard turnMarkers.contains(where: { line.range(of: $0) != nil }),
+                  let obj = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
+                  obj["type"] is String else { continue }
+            if let state = entryState(obj) {
+                return (state, (obj["timestamp"] as? String).flatMap(ISODate.parse))
             }
-            if (obj["toolUseResult"] as? String) == "User rejected tool use" { return .interrupted }
-            let content = (obj["message"] as? [String: Any])?["content"]
-            if let text = content as? String { return text.hasPrefix(interruptMarker) ? .interrupted : .unknown }
-            let parts = content as? [[String: Any]] ?? []
-            return parts.contains { ($0["text"] as? String)?.hasPrefix(interruptMarker) == true } ? .interrupted : .unknown
         }
-        return .unknown
+        return (.unknown, nil)
+    }
+
+    /// Nil when the entry says nothing about the turn (keep looking further back).
+    static func entryState(_ obj: [String: Any]) -> TurnState? {
+        let type = obj["type"] as? String ?? ""
+        if type == "event_msg", let codex = codexTurnState(obj["payload"] as? [String: Any]) { return codex }
+        guard type == "user" || type == "assistant" else { return nil }
+        if type == "assistant" {
+            // Claude Code's own error entry: {"isApiErrorMessage":true,"error":"rate_limit",
+            // "message":{"content":[{"text":"You've hit your 5-hour limit · resets 12:10pm"}]}}
+            if obj["isApiErrorMessage"] as? Bool == true {
+                let parts = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+                let text = parts.compactMap { $0["text"] as? String }.joined(separator: " ")
+                if obj["error"] as? String == "rate_limit" || isUsageLimit(text) { return .usageLimit(text) }
+                return .failed(text)
+            }
+            let reason = (obj["message"] as? [String: Any])?["stop_reason"] as? String
+            return reason == "end_turn" || reason == "stop_sequence" ? .ended : .unknown
+        }
+        if (obj["toolUseResult"] as? String) == "User rejected tool use" { return .interrupted }
+        let content = (obj["message"] as? [String: Any])?["content"]
+        if let text = content as? String { return text.hasPrefix(interruptMarker) ? .interrupted : .unknown }
+        let parts = content as? [[String: Any]] ?? []
+        return parts.contains { ($0["text"] as? String)?.hasPrefix(interruptMarker) == true } ? .interrupted : .unknown
     }
 
     /// Codex rollout events that settle a turn: `task_complete` (with an `error` when it
@@ -83,10 +118,5 @@ public enum TranscriptSignals {
         let size = (try? handle.seekToEnd()) ?? 0
         try? handle.seek(toOffset: size > UInt64(bytes) ? size - UInt64(bytes) : 0)
         return try? handle.readToEnd()
-    }
-
-    /// Last modification time of a file, if it exists.
-    public static func modified(_ path: String) -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
     }
 }

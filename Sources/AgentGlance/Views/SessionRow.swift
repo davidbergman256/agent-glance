@@ -19,10 +19,10 @@ struct SessionRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            CloseableDot(state: session.state, halted: session.halt != nil, onClose: onClose)
+            CloseableDot(state: session.state, halted: session.isHalted, onClose: onClose)
             Text(session.title)
                 .font(Theme.title)
-                .foregroundStyle(session.halt != nil ? .secondary : .primary)
+                .foregroundStyle(session.isHalted ? .secondary : .primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -56,7 +56,7 @@ struct SessionRow: View {
 extension SessionRow {
     /// The status, with a live countdown on a row stopped by a used-up limit.
     @ViewBuilder var statusText: some View {
-        if session.halt == .usageLimit, let reset = limitResetsAt {
+        if session.isHalted, session.halt == .usageLimit, let reset = limitResetsAt {
             TimelineView(.periodic(from: .now, by: 15)) { context in
                 Text(reset > context.date
                      ? "Limit · " + UsageLimits.countdownText(to: reset, now: context.date)

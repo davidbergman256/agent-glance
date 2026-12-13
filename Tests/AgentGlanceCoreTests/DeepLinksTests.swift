@@ -33,9 +33,9 @@ struct DeepLinksTests {
 
     @Test func indexReadsTitleFromDesktopRecord() {
         let root = fixtures.appendingPathComponent("claude-code-sessions")
-        #expect(ClaudeSessionIndex.title(cliSessionId: "cli-111", root: root) == "First")
-        #expect(ClaudeSessionIndex.title(cliSessionId: "cli-222", root: root) == "Second")
-        #expect(ClaudeSessionIndex.title(cliSessionId: "cli-999", root: root) == nil)
+        #expect(ClaudeSessionIndex.appState(cliSessionId: "cli-111", root: root)?.title == "First")
+        #expect(ClaudeSessionIndex.appState(cliSessionId: "cli-222", root: root)?.title == "Second")
+        #expect(ClaudeSessionIndex.appState(cliSessionId: "cli-999", root: root)?.title == nil)
     }
 
     @Test func indexUnknownOrMissingRootIsNil() {

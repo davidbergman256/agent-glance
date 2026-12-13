@@ -71,7 +71,7 @@ public enum UsageLimits {
         if let limits = obj["limits"] as? [[String: Any]], !limits.isEmpty {
             let windows = limits.compactMap { l -> UsageWindow? in
                 guard let pct = (l["percent_precise"] as? NSNumber ?? l["percent"] as? NSNumber)?.doubleValue else { return nil }
-                return UsageWindow(label: claudeLabel(l), percent: pct, resetsAt: (l["resets_at"] as? String).flatMap(date))
+                return UsageWindow(label: claudeLabel(l), percent: pct, resetsAt: (l["resets_at"] as? String).flatMap(ISODate.parse))
             }
             if !windows.isEmpty { return windows }
         }
@@ -79,7 +79,7 @@ public enum UsageLimits {
         let named: [(String, String)] = [("five_hour", "5h"), ("seven_day", "Week"), ("seven_day_opus", "Opus"), ("seven_day_sonnet", "Sonnet")]
         let windows = named.compactMap { key, label -> UsageWindow? in
             guard let w = obj[key] as? [String: Any], let pct = (w["utilization"] as? NSNumber)?.doubleValue else { return nil }
-            return UsageWindow(label: label, percent: pct, resetsAt: (w["resets_at"] as? String).flatMap(date))
+            return UsageWindow(label: label, percent: pct, resetsAt: (w["resets_at"] as? String).flatMap(ISODate.parse))
         }
         return windows.isEmpty ? nil : windows
     }
@@ -142,19 +142,6 @@ public enum UsageLimits {
         if abs(s - 604_800) < 3600 { return "Week" }
         if s >= 86_400 { return "\(Int((s / 86_400).rounded()))d" }
         return "\(Int((s / 3600).rounded()))h"
-    }
-
-    static func date(_ s: String) -> Date? {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f.date(from: s) { return d }
-        f.formatOptions = [.withInternetDateTime]
-        if let d = f.date(from: s) { return d }
-        // Microsecond fractions ("…59.566766+00:00") trip the formatter: drop the fraction.
-        if let dot = s.firstIndex(of: "."), let tz = s[dot...].firstIndex(where: { $0 == "+" || $0 == "-" || $0 == "Z" }) {
-            return f.date(from: String(s[..<dot]) + String(s[tz...]))
-        }
-        return nil
     }
 
     /// "4:49 AM" today, "Sat 8:59 AM" within a week, else a date.

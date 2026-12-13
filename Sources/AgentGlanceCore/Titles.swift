@@ -35,9 +35,7 @@ public enum Titles {
     /// a person typed is left.
     public static func promptTitle(_ prompt: String?) -> String? {
         guard var text = prompt else { return nil }
-        if let tags = try? Regex(#"<([a-zA-Z_-]+)[^>]*>[\s\S]*?</\1>"#) {
-            text = text.replacing(tags, with: " ")
-        }
+        if text.contains("<"), let tags = systemBlocks { text = text.replacing(tags, with: " ") }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !text.hasPrefix("<"), !text.hasPrefix("[Request interrupted") else { return nil }
         return firstWords(text)
@@ -73,6 +71,9 @@ public enum Titles {
     }
 
     // MARK: - Helpers
+
+    /// `<tag …>…</tag>` blocks the agents add to prompts (compiled once).
+    nonisolated(unsafe) static let systemBlocks = try? Regex(#"<([a-zA-Z_-]+)[^>]*>[\s\S]*?</\1>"#)
 
     static func lines(_ data: Data) -> [Data] {
         data.split(separator: UInt8(ascii: "\n")).map { Data($0) }

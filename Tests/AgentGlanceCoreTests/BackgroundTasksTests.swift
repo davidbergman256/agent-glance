@@ -21,14 +21,13 @@ struct BackgroundTasksTests {
         try (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
         return path
     }
-    let launchTime = BackgroundTasks.parseDate("2026-12-11T14:45:00.000Z")!
+    let launchTime = ISODate.parse("2026-12-11T14:45:00.000Z")!
 
     @Test func launchesWithoutNoticeAreRunning() throws {
         var scan = BackgroundTasks.Scan()
         BackgroundTasks.update(&scan, path: try file([bash("b1"), agent("a1"), bash("b2"), notice("b2")]))
         #expect(Set(scan.running.keys) == ["b1", "a1"])
-        #expect(BackgroundTasks.running(scan, processStartedAt: launchTime.addingTimeInterval(-60)) == 2)
-        #expect(BackgroundTasks.counts(scan, processStartedAt: launchTime.addingTimeInterval(-60)) == (1, 1))
+                #expect(BackgroundTasks.counts(scan, processStartedAt: launchTime.addingTimeInterval(-60)) == (1, 1))
     }
 
     @Test func failedAndStoppedTasksCountAsFinished() throws {
@@ -65,9 +64,9 @@ struct BackgroundTasksTests {
     @Test func noLiveProcessOrAnOlderLaunchMeansNotRunning() throws {
         var scan = BackgroundTasks.Scan()
         BackgroundTasks.update(&scan, path: try file([bash("b1")]))
-        #expect(BackgroundTasks.running(scan, processStartedAt: nil) == 0)
+        #expect(BackgroundTasks.counts(scan, processStartedAt: nil) == (0, 0))
         // The process restarted after the launch: the task died with the old one.
-        #expect(BackgroundTasks.running(scan, processStartedAt: launchTime.addingTimeInterval(600)) == 0)
+        #expect(BackgroundTasks.counts(scan, processStartedAt: launchTime.addingTimeInterval(600)) == (0, 0))
     }
 
     @Test func findsALiveProcessBySessionId() throws {
@@ -108,17 +107,20 @@ struct BackgroundTasksTests {
         #expect(ClaudeSessionIndex.cliSessionId(hostSessionId: "local_missing", root: root) == nil)
     }
 
-    @Test func psParsing() {
-        let now = Date(timeIntervalSince1970: 1_000_000)
-        let ps = """
-          13:03:17 /x/claude --output-format stream-json --resume=4d2676a3-d2ef-4fb1-9ace-51c86be6c14b --model=x
-        1-02:00:05 /x/claude --session-id 565b2962-feb9-4922-9a0b-faf4223f072d
-             00:07 /bin/zsh -c something
-        """
-        let t = SessionProcesses.parse(ps, now: now)
-        #expect(t["4d2676a3-d2ef-4fb1-9ace-51c86be6c14b"] == now.addingTimeInterval(-(13 * 3600 + 3 * 60 + 17)))
-        #expect(t["565b2962-feb9-4922-9a0b-faf4223f072d"] == now.addingTimeInterval(-(86400 + 7200 + 5)))
-        #expect(t.count == 2)
+    @Test func appStartedProcessesMapToTheirSession() {
+        let old = Date(timeIntervalSince1970: 100), new = Date(timeIntervalSince1970: 200)
+        let starts = ["cli-a": old, "local_x": new, "local_unknown": new, "cli-b": old]
+        let map = SessionProcesses.bySession(starts) { $0 == "local_x" ? "cli-a" : nil }
+        #expect(map == ["cli-a": new, "cli-b": old])
+    }
+
+    @Test func sessionIdFromArguments() {
+        func args(_ a: [String]) -> Data { Data(a.joined(separator: "\0").utf8) }
+        #expect(SessionProcesses.sessionId(inArguments: args(["claude", "--resume=4D2676A3-D2EF-4FB1-9ACE-51C86BE6C14B"]))
+                == "4d2676a3-d2ef-4fb1-9ace-51c86be6c14b")
+        #expect(SessionProcesses.sessionId(inArguments: args(["claude", "--session-id", "565b2962-feb9-4922-9a0b-faf4223f072d"]))
+                == "565b2962-feb9-4922-9a0b-faf4223f072d")
+        #expect(SessionProcesses.sessionId(inArguments: args(["zsh", "-c", "--resume=not-a-uuid"])) == nil)
     }
 }
 
@@ -129,37 +131,37 @@ struct BackgroundStoreTests {
 
     @Test func finishedTurnWithBackgroundWorkShowsWorking() throws {
         store.apply(try event("Stop"), now: t0)
-        store.applyBackground(running: 2, for: key, now: t0)
+        store.applyBackground(agents: 0, commands: 2, for: key, now: t0)
         #expect(store.sessions[0].state == .working)
         #expect(store.sessions[0].status == "2 tasks in background")
-        store.applyBackground(running: 1, for: key, now: t0)
+        store.applyBackground(agents: 0, commands: 1, for: key, now: t0)
         #expect(store.sessions[0].status == "1 task in background")
-        store.applyBackground(running: 0, for: key, now: t0)
+        store.applyBackground(agents: 0, commands: 0, for: key, now: t0)
         #expect(store.sessions[0].state == .done)
         #expect(store.sessions[0].status == "Done")
     }
 
     @Test func questionsAndPermissionsWin() throws {
         store.apply(try event("PermissionRequest", tool: "Bash", input: ["command": "x"]), now: t0)
-        store.applyBackground(running: 1, for: key, now: t0)
+        store.applyBackground(agents: 0, commands: 1, for: key, now: t0)
         #expect(store.sessions[0].state == .permission)
         store.apply(try event("Stop"), now: t0)
-        store.applyBackground(running: 1, for: key, now: t0)
+        store.applyBackground(agents: 0, commands: 1, for: key, now: t0)
         store.applyAppState(.init(title: nil, turnOpen: false, waitingFor: "Which one?"), for: key, now: t0)
         #expect(store.sessions[0].state == .question)
-        store.applyBackground(running: 1, for: key, now: t0)
+        store.applyBackground(agents: 0, commands: 1, for: key, now: t0)
         #expect(store.sessions[0].state == .question)
     }
 
     @Test func zeroOnAPlainDoneRowChangesNothing() throws {
         store.apply(try event("Stop"), now: t0)
-        store.applyBackground(running: 0, for: key, now: t0)
+        store.applyBackground(agents: 0, commands: 0, for: key, now: t0)
         #expect(store.sessions[0].status == "Done")
     }
 
     @Test func sessionEndClearsIt() throws {
         store.apply(try event("Stop"), now: t0)
-        store.applyBackground(running: 1, for: key, now: t0)
+        store.applyBackground(agents: 0, commands: 1, for: key, now: t0)
         store.apply(try event("SessionEnd"), now: t0)
         #expect(store.sessions[0].state == .done)
         #expect(store.sessions[0].inBackground == nil)

@@ -45,15 +45,7 @@ public enum CloudSessions {
         let title = (row["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Cloud session"
         let stamp = (row["last_event_at"] as? String) ?? (row["updated_at"] as? String) ?? (row["created_at"] as? String)
         return CloudSession(id: id, title: title, state: state, status: status,
-                            lastEventAt: stamp.flatMap(date) ?? .distantPast,
+                            lastEventAt: stamp.flatMap(ISODate.parse) ?? .distantPast,
                             archived: row["status"] as? String == "archived")
-    }
-
-    static func date(_ s: String) -> Date? {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f.date(from: s) { return d }
-        f.formatOptions = [.withInternetDateTime]
-        return f.date(from: s)
     }
 }

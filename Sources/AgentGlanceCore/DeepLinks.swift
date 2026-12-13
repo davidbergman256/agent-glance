@@ -41,14 +41,6 @@ public enum ClaudeSessionIndex {
         return obj["sessionId"] as? String ?? url.deletingPathExtension().lastPathComponent
     }
 
-    /// The title the Claude app shows for this session (its auto title or the user's rename).
-    /// The desktop app keeps it in the session record, not in the transcript.
-    public static func title(cliSessionId: String, root: URL = defaultRoot) -> String? {
-        guard let title = record(cliSessionId: cliSessionId, root: root)?.1["title"] as? String,
-              !title.isEmpty else { return nil }
-        return title
-    }
-
     /// What the Claude app's record says about a session, beyond what hooks report.
     public struct AppState: Sendable, Equatable {
         public var title: String?
@@ -94,15 +86,47 @@ public enum ClaudeSessionIndex {
         return AppState(title: title, turnOpen: turnOpen, waitingFor: waiting)
     }
 
-    /// Which record file holds which CLI session id, so repeated lookups read one file.
-    private final class RecordCache: @unchecked Sendable {
-        let lock = NSLock()
-        var urls: [String: URL] = [:]
-        func get(_ k: String) -> URL? { lock.withLock { urls[k] } }
-        func set(_ k: String, _ v: URL?) { lock.withLock { urls[k] = v } }
+    /// A small thread-safe memo (lookups run on background tasks).
+    private final class Memo<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String: Value] = [:]
+        subscript(key: String) -> Value? {
+            get { lock.withLock { values[key] } }
+            set { lock.withLock { values[key] = newValue } }
+        }
+        func removeAll() { lock.withLock { values = [:] } }
+        /// Adds the keys not seen yet; true when there were any.
+        func insertNew(_ keys: [String], value: Value) -> Bool {
+            lock.withLock {
+                var added = false
+                for k in keys where values[k] == nil { values[k] = value; added = true }
+                return added
+            }
+        }
     }
-    private static let cache = RecordCache()
+    /// Which record file holds which CLI session id, so repeated lookups read one file.
+    private static let recordFiles = Memo<URL>()
+    /// Claude app session id → the CLI session id it runs (never changes).
+    private static let hostToCli = Memo<String>()
+    /// Sessions with no record (terminal sessions have none) and when that was last checked:
+    /// a full scan reads every record (tens of MB), so it is repeated only after `missRetry`
+    /// or once a new record file appears.
+    private static let misses = Memo<Date>()
+    private static let recordNames = Memo<Bool>()
+    static let missRetry: TimeInterval = 30
 
+    /// Tells the index which record files just changed (file names). Returns true when one is
+    /// new, which makes sessions without a record worth looking up again.
+    @discardableResult
+    public static func recordFilesChanged(_ names: [String]) -> Bool {
+        let records = names.filter { $0.hasPrefix("local_") && $0.hasSuffix(".json") }
+        guard recordNames.insertNew(records, value: true) else { return false }
+        misses.removeAll()
+        return true
+    }
+
+    /// The record's contents, if `url` is the record of `cliSessionId`. Only parsed when its
+    /// bytes contain the id, so scanning many records stays cheap.
     private static func parse(_ url: URL, cliSessionId: String) -> [String: Any]? {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.range(of: Data(cliSessionId.utf8)) != nil,
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -110,23 +134,19 @@ public enum ClaudeSessionIndex {
         return obj
     }
 
-    private static let hostMap = RecordCache()
-
     /// The CLI session id a Claude app session (`local_<uuid>`) runs, read from its record
-    /// file and remembered (it never changes).
+    /// file (`<root>/<org>/<account>/<id>.json`) and remembered.
     public static func cliSessionId(hostSessionId: String, root: URL = defaultRoot) -> String? {
         let cacheKey = root.path + "|" + hostSessionId
-        if let known = hostMap.get(cacheKey) { return known.lastPathComponent }
+        if let known = hostToCli[cacheKey] { return known }
         let fm = FileManager.default
-        let name = hostSessionId + ".json"
         let children = { (u: URL) in (try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? [] }
         for org in children(root) {
             for account in children(org) {
-                let url = account.appendingPathComponent(name)
-                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                guard let data = try? Data(contentsOf: account.appendingPathComponent(hostSessionId + ".json"), options: .mappedIfSafe),
                       let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                       let cli = obj["cliSessionId"] as? String, !cli.isEmpty else { continue }
-                hostMap.set(cacheKey, URL(fileURLWithPath: "/" + cli))
+                hostToCli[cacheKey] = cli
                 return cli
             }
         }
@@ -135,25 +155,28 @@ public enum ClaudeSessionIndex {
 
     /// The record file already found for this session, if any (no disk access).
     public static func knownRecordPath(cliSessionId: String, root: URL = defaultRoot) -> String? {
-        cache.get(root.path + "|" + cliSessionId)?.standardizedFileURL.path
+        recordFiles[root.path + "|" + cliSessionId]?.standardizedFileURL.path
     }
 
     private static func record(cliSessionId: String, root: URL) -> (URL, [String: Any])? {
         let cacheKey = root.path + "|" + cliSessionId
-        if let url = cache.get(cacheKey) {
+        if let url = recordFiles[cacheKey] {
             if let obj = parse(url, cliSessionId: cliSessionId) { return (url, obj) }
-            cache.set(cacheKey, nil)
+            recordFiles[cacheKey] = nil
         }
-        let needle = Data(cliSessionId.utf8)
+        if let missed = misses[cacheKey], Date().timeIntervalSince(missed) < missRetry { return nil }
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return nil }
+        var names: [String] = []
+        defer { _ = recordNames.insertNew(names, value: true) }
         for case let url as URL in walker
         where url.lastPathComponent.hasPrefix("local_") && url.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.range(of: needle) != nil,
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  obj["cliSessionId"] as? String == cliSessionId else { continue }
-            cache.set(cacheKey, url)
+            names.append(url.lastPathComponent)
+            guard let obj = parse(url, cliSessionId: cliSessionId) else { continue }
+            recordFiles[cacheKey] = url
+            misses[cacheKey] = nil
             return (url, obj)
         }
+        misses[cacheKey] = Date()
         return nil
     }
 

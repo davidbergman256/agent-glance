@@ -82,7 +82,7 @@ struct SubagentTests {
         store.apply(try event("PermissionRequest", tool: "Bash", input: ["command": "rm -rf build", "description": "Clean"]), now: t0)
         #expect(row.state == .permission)
         #expect(row.detail == "Bash: rm -rf build\nClean")
-        store.apply(try event("PostToolUse", tool: "Bash"), now: t0)
+        store.apply(try event("PostToolUse", tool: "Bash", input: ["command": "rm -rf build"]), now: t0)
         #expect(row.status == "1 subagent")
         #expect(row.detail == nil)
     }

@@ -45,130 +45,152 @@ public final class SessionStore {
 
     public func apply(_ e: HookEvent, now: Date) {
         let key = SessionKey(source: e.source, id: e.sessionId)
-        let index = sessions.firstIndex { $0.key == key }
-        if let index {
-            if let path = e.transcriptPath { sessions[index].transcriptPath = path }
-            if let cwd = e.cwd, !cwd.isEmpty { sessions[index].cwd = cwd }
-            if sessions[index].firstPrompt == nil, let prompt = Titles.promptTitle(e.prompt) {
-                sessions[index].firstPrompt = prompt
-                if !sessions[index].titleIsFinal { sessions[index].title = prompt }
-            }
-        }
-        if let index {
-            let tool = e.toolName ?? ""
-            switch e.name {
-            case "PreToolUse" where Self.agentTools.contains(tool):
-                sessions[index].foregroundAgents = (sessions[index].foregroundAgents ?? 0) + 1
-            case "PostToolUse" where Self.agentTools.contains(tool):
-                let n = (sessions[index].foregroundAgents ?? 0) - 1
-                sessions[index].foregroundAgents = n > 0 ? n : nil
-            case "UserPromptSubmit", "Stop", "SessionEnd":
-                sessions[index].foregroundAgents = nil
-            default: break
-            }
-        }
-        if e.name == "SessionEnd" {
-            // The agent process closed (app quit, session unloaded). Keep the row; just make
-            // sure it doesn't keep claiming to work.
-            if let index {
-                sessions[index].backgroundAgents = nil
-                sessions[index].backgroundCommands = nil
-            }
-            if let index, sessions[index].state != .done {
-                sessions[index].state = .done
-                sessions[index].status = "Ended"
-                sessions[index].awaitingAnswer = false
-                sessions[index].inBackground = nil
-                sessions[index].detail = nil
-                sessions[index].updatedAt = now
-            }
-            if index != nil { changed() }
-            return
-        }
-        guard var next = Self.transition(e, current: index.map { sessions[$0] }) else {
-            if index != nil { changed() }
-            return
-        }
-        var inBackground: Bool?
-        if let i = index {
-            let s = sessions[i]
-            // While subagents run, their own tool calls arrive here too: show how many are
-            // running instead of whichever tool one of them just used.
-            if next.state == .working, s.runningAgents > 0 {
-                next.status = Self.agentLabel(s.runningAgents)
-            }
-            // After the turn ended, tool calls from async subagents are background work, not a
-            // new turn: keep the row marked as such (only a new prompt starts a turn).
-            if next.state == .working, s.inBackground == true, e.name == "PreToolUse" || e.name == "PostToolUse" {
-                next.status = Self.backgroundLabel(agents: s.runningAgents, commands: s.backgroundCommands ?? 0)
-                inBackground = true
-            }
-            // The turn ended but async subagents or background commands still run.
-            if next.state == .done, !next.awaitingAnswer,
-               (s.backgroundAgents ?? 0) + (s.backgroundCommands ?? 0) > 0 {
-                next = Next(state: .working, status: Self.backgroundLabel(agents: s.backgroundAgents ?? 0,
-                                                                         commands: s.backgroundCommands ?? 0))
-                inBackground = true
-            }
-        }
-        if let i = index {
-            sessions[i].state = next.state
-            sessions[i].status = Self.truncate(next.status)
-            sessions[i].detail = next.state.needsUser ? next.detail : nil
-            sessions[i].halt = nil
-            sessions[i].awaitingAnswer = next.awaitingAnswer
-            sessions[i].waitingPerApp = nil
-            sessions[i].inBackground = inBackground
-            sessions[i].updatedAt = now
-        } else {
+        guard let i = sessions.firstIndex(where: { $0.key == key }) else {
+            // A new row: only events that say what the session is doing create one.
+            guard e.name != "SessionEnd", let next = Self.transition(e, current: nil) else { return }
             let prompt = Titles.promptTitle(e.prompt)
             var session = Session(key: key, title: Titles.standIn(prompt: prompt, cwd: e.cwd, source: e.source),
                                   state: next.state, status: Self.truncate(next.status), updatedAt: now,
                                   transcriptPath: e.transcriptPath, awaitingAnswer: next.awaitingAnswer,
                                   cwd: e.cwd, firstPrompt: prompt)
             session.detail = next.state.needsUser ? next.detail : nil
-            if e.name == "PreToolUse", Self.agentTools.contains(e.toolName ?? "") { session.foregroundAgents = 1 }
+            session.foregroundAgents = Self.agentDelta(e) > 0 ? 1 : nil
+            session.permissionFor = e.name == "PermissionRequest" && next.state == .permission ? Self.toolKey(e) : nil
+            session.turnStartedAt = e.name == "UserPromptSubmit" ? now : nil
+            if e.name == "PreToolUse", Self.asyncQuestionTools.contains(e.toolName ?? "") {
+                session.pendingAsk = Ask(status: session.status, detail: session.detail)
+            }
+            session.pid = e.pid
+            session.pidStartedAt = e.processStartedAt
             sessions.append(session)
+            changed()
+            return
         }
-        changed()
+        update(i) { s in
+            if let path = e.transcriptPath { s.transcriptPath = path }
+            if let cwd = e.cwd, !cwd.isEmpty { s.cwd = cwd }
+            if let pid = e.pid, pid != s.pid || e.processStartedAt != s.pidStartedAt {
+                s.pid = pid
+                s.pidStartedAt = e.processStartedAt
+            }
+            if s.firstPrompt == nil, let prompt = Titles.promptTitle(e.prompt) {
+                s.firstPrompt = prompt
+                if !s.titleIsFinal { s.title = prompt }
+            }
+            switch e.name {
+            case "UserPromptSubmit", "Stop", "SessionEnd": s.foregroundAgents = nil
+            default:
+                let n = (s.foregroundAgents ?? 0) + Self.agentDelta(e)
+                s.foregroundAgents = n > 0 ? n : nil
+            }
+            if e.name == "UserPromptSubmit" {
+                s.turnStartedAt = now
+                s.pendingAsk = nil
+            }
+            if e.name == "SessionEnd" {
+                // The agent process closed (app quit, session unloaded). Keep the row; just
+                // make sure it doesn't keep claiming to work.
+                s.backgroundAgents = nil
+                s.backgroundCommands = nil
+                if s.state != .done { s.finish("Ended", at: now) }
+                return
+            }
+            // Red for one tool call while subagents run: their own tool calls arrive here too,
+            // and must not hide that the session waits on you. Only that call's own events
+            // (approved, then run) clear the red, besides the turn ending.
+            if s.state == .permission, let pending = s.permissionFor, s.runningAgents > 0,
+               Self.toolEvents.contains(e.name), Self.toolKey(e) != pending {
+                return
+            }
+            guard var next = Self.transition(e, current: s) else { return }
+            var inBackground: Bool?
+            // While subagents run, their own tool calls arrive here too: show how many are
+            // running instead of whichever tool one of them just used.
+            if next.state == .working, s.runningAgents > 0 { next.status = Self.agentLabel(s.runningAgents) }
+            // After the turn ended, tool calls from async subagents are background work, not a
+            // new turn: keep the row marked as such (only a new prompt starts a turn).
+            if next.state == .working, s.inBackground == true, Self.toolEvents.contains(e.name) {
+                next.status = Self.backgroundLabel(agents: s.runningAgents, commands: s.backgroundCommands ?? 0)
+                inBackground = true
+            }
+            // Codex's async question: its card still waits once the turn is over.
+            if e.name == "PreToolUse", Self.asyncQuestionTools.contains(e.toolName ?? "") {
+                s.pendingAsk = Ask(status: Self.truncate(next.status), detail: next.detail)
+            }
+            if next.state == .done, let ask = s.pendingAsk {
+                next = Next(state: .question, status: ask.status, awaitingAnswer: true, detail: ask.detail)
+            }
+            // The turn ended but async subagents or background commands still run.
+            if next.state == .done, !next.awaitingAnswer, s.backgroundWork > 0 {
+                next = Next(state: .working, status: Self.backgroundLabel(agents: s.backgroundAgents ?? 0,
+                                                                         commands: s.backgroundCommands ?? 0))
+                inBackground = true
+            }
+            // Red or yellow in the middle of background work: back to it once answered.
+            if next.state.needsUser, s.inBackground == true { inBackground = true }
+            s.state = next.state
+            s.status = Self.truncate(next.status)
+            s.detail = next.state.needsUser ? next.detail : nil
+            s.halt = nil
+            s.awaitingAnswer = next.awaitingAnswer
+            s.waitingPerApp = nil
+            s.inBackground = inBackground
+            // A new request names its tool call; a notice about the same prompt keeps it.
+            s.permissionFor = next.state != .permission ? nil : e.name == "PermissionRequest" ? Self.toolKey(e) : s.permissionFor
+            s.updatedAt = now
+        }
+    }
+
+    /// Hook events about one tool call.
+    static let toolEvents: Set<String> = ["PreToolUse", "PostToolUse", "PostToolUseFailure"]
+
+    /// Identifies a tool call across its permission request and its own Pre/PostToolUse: the
+    /// tool and what it acts on (only that, so extra input fields can't make them differ).
+    static func toolKey(_ e: HookEvent) -> String {
+        let input = e.toolInput
+        let target = input?["command"]?.string ?? input?["file_path"]?.string ?? input?["url"]?.string ?? ""
+        return (e.toolName ?? "") + "\u{0}" + target
+    }
+
+    /// +1 when a subagent starts in the foreground, -1 when it returns.
+    static func agentDelta(_ e: HookEvent) -> Int {
+        guard agentTools.contains(e.toolName ?? "") else { return 0 }
+        return e.name == "PreToolUse" ? 1 : e.name == "PostToolUse" || e.name == "PostToolUseFailure" ? -1 : 0
     }
 
     /// `final`: the title came from the agent app itself, so it needn't be looked up again
     /// (it is still refreshed now and then to pick up renames).
     public func setTitle(_ title: String, for key: SessionKey, final: Bool = true) {
-        guard let i = sessions.firstIndex(where: { $0.key == key }) else { return }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, sessions[i].title != trimmed || sessions[i].titleIsFinal != final else { return }
-        if sessions[i].titleIsFinal && !final { return }  // never replace a real title with a stand-in
-        sessions[i].title = trimmed
-        sessions[i].titleIsFinal = final
-        changed()
+        guard !trimmed.isEmpty else { return }
+        update(key) { s in
+            guard final || !s.titleIsFinal else { return }  // never replace a real title with a stand-in
+            s.title = trimmed
+            s.titleIsFinal = final
+        }
     }
 
     /// The Claude app's view of a finished turn: when it says the session waits on you, a
     /// green row turns yellow with what it needs; when that clears, it turns green again.
     /// Running turns are left to the hooks.
     public func applyAppState(_ app: ClaudeSessionIndex.AppState, for key: SessionKey, now: Date) {
-        guard let i = sessions.firstIndex(where: { $0.key == key }), !app.turnOpen else { return }
-        if let need = app.waitingFor {
-            guard sessions[i].state == .done || sessions[i].waitingPerApp == true
-                    || sessions[i].inBackground == true else { return }
-            let status = Self.truncate(need.isEmpty ? "Waiting for your answer" : need)
-            guard sessions[i].state != .question || sessions[i].status != status else { return }
-            sessions[i].state = .question
-            sessions[i].status = status
-            sessions[i].detail = need.isEmpty ? nil : need
-            sessions[i].waitingPerApp = true
-            sessions[i].inBackground = nil
-            sessions[i].updatedAt = now
-            changed()
-        } else if sessions[i].waitingPerApp == true {
-            sessions[i].state = .done
-            sessions[i].status = "Done"
-            sessions[i].waitingPerApp = nil
-            sessions[i].inBackground = nil
-            sessions[i].updatedAt = now
-            changed()
+        guard !app.turnOpen else { return }
+        update(key) { s in
+            if let need = app.waitingFor {
+                guard s.waitingPerApp == true || !s.state.needsUser && (s.state == .done || s.inBackground == true)
+                else { return }
+                let status = Self.truncate(need.isEmpty ? "Waiting for your answer" : need)
+                guard s.state != .question || s.status != status else { return }
+                s.state = .question
+                s.status = status
+                s.detail = need.isEmpty ? nil : need
+                s.waitingPerApp = true
+                s.inBackground = nil
+                s.halt = nil
+                s.updatedAt = now
+            } else if s.waitingPerApp == true {
+                s.finish("Done", at: now)
+            }
         }
     }
 
@@ -177,40 +199,29 @@ public final class SessionStore {
     /// a green row stays working ("3 subagents", "2 tasks in background") until all of it
     /// finishes, then turns green again. Red and yellow rows are left alone.
     public func applyBackground(agents: Int, commands: Int, for key: SessionKey, now: Date) {
-        guard let i = sessions.firstIndex(where: { $0.key == key }) else { return }
-        var s = sessions[i]
-        s.backgroundAgents = agents > 0 ? agents : nil
-        s.backgroundCommands = commands > 0 ? commands : nil
-        if s.state == .working && s.inBackground != true {
-            // A turn is running: only the label changes.
-            if s.runningAgents > 0 {
-                s.status = Self.agentLabel(s.runningAgents)
-            } else if Self.isAgentLabel(s.status) {
-                s.status = "Thinking"
-            }
-        } else if agents + commands > 0 {
-            if s.state == .done || s.inBackground == true {
+        update(key) { s in
+            s.backgroundAgents = agents > 0 ? agents : nil
+            s.backgroundCommands = commands > 0 ? commands : nil
+            if s.state.needsUser { return }  // red and yellow rows are left to the hooks
+            if s.state == .working && s.inBackground != true {
+                // A turn is running: only the label changes.
+                if s.runningAgents > 0 {
+                    s.status = Self.agentLabel(s.runningAgents)
+                } else if Self.isAgentLabel(s.status) {
+                    s.status = "Thinking"
+                }
+            } else if agents + commands > 0 {
+                guard s.state == .done || s.inBackground == true else { return }
                 let status = Self.backgroundLabel(agents: agents, commands: commands)
                 if s.state != .working || s.status != status { s.updatedAt = now }
                 s.state = .working
                 s.status = status
                 s.inBackground = true
+                s.halt = nil
+            } else if s.inBackground == true {
+                s.finish("Done", at: now)
             }
-        } else if s.inBackground == true {
-            s.state = .done
-            s.status = "Done"
-            s.inBackground = nil
-            s.updatedAt = now
         }
-        if s != sessions[i] {
-            sessions[i] = s
-            changed()
-        }
-    }
-
-    /// Kept for callers that only know a total (counted as background commands).
-    public func applyBackground(running: Int, for key: SessionKey, now: Date) {
-        applyBackground(agents: 0, commands: running, for: key, now: now)
     }
 
     static func agentLabel(_ n: Int) -> String { n == 1 ? "1 subagent" : "\(n) subagents" }
@@ -238,49 +249,85 @@ public final class SessionStore {
         return sessions.filter { $0.state == .done }.max { $0.updatedAt < $1.updatedAt }
     }
 
+    /// What the transcript says about a turn no hook reported the end of (or, for a `Stop`,
+    /// why it stopped). Red and yellow rows are left to the hooks.
+    public func applyTurnState(_ verdict: TranscriptSignals.TurnState, writtenAt: Date? = nil, for key: SessionKey, now: Date) {
+        switch verdict {
+        case .ended: markTurnEnded(key, now: now)
+        case .interrupted: markInterrupted(key, writtenAt: writtenAt, now: now)
+        case .usageLimit(let message): markHalted(key, .usageLimit, message: message, now: now)
+        case .failed(let message): markHalted(key, .error, message: message, now: now)
+        case .unknown: break
+        }
+    }
+
     /// Called when the transcript shows the turn stopped on a usage limit or an error (Codex
     /// sends no hook then; Claude Code sends `Stop`, so a green row can be marked too).
     public func markHalted(_ key: SessionKey, _ halt: Halt, message: String?, now: Date) {
-        guard let i = sessions.firstIndex(where: { $0.key == key }), !sessions[i].state.needsUser,
-              sessions[i].inBackground != true, sessions[i].halt != halt else { return }
-        sessions[i].state = .done
-        sessions[i].status = halt == .usageLimit ? "Hit usage limit" : "Stopped by an error"
-        sessions[i].halt = halt
-        sessions[i].detail = message
-        sessions[i].awaitingAnswer = false
-        sessions[i].foregroundAgents = nil
-        sessions[i].updatedAt = now
-        changed()
+        update(key) { s in
+            guard !s.state.needsUser, s.inBackground != true, s.halt != halt else { return }
+            s.finish(halt == .usageLimit ? "Hit usage limit" : "Stopped by an error", halt: halt, detail: message, at: now)
+        }
     }
 
     /// Called when the transcript shows the user denied a permission or stopped the turn.
-    public func markInterrupted(_ key: SessionKey, now: Date) {
-        guard let i = sessions.firstIndex(where: { $0.key == key }), sessions[i].state != .done else { return }
-        sessions[i].state = .done
-        sessions[i].status = "Stopped"
-        sessions[i].awaitingAnswer = false
-        sessions[i].foregroundAgents = nil
-        sessions[i].detail = nil
-        sessions[i].updatedAt = now
-        changed()
+    /// `writtenAt`: when the interrupt was written; one from before the current turn's prompt
+    /// (Esc, then a new prompt before the check ran) is ignored.
+    public func markInterrupted(_ key: SessionKey, writtenAt: Date? = nil, now: Date) {
+        update(key) { s in
+            guard s.state != .done else { return }
+            if let writtenAt, let started = s.turnStartedAt, writtenAt < started { return }
+            s.finish("Stopped", at: now)
+        }
     }
 
     /// Called when the transcript shows the turn finished but no `Stop` hook reached the app
     /// (for example because it wasn't running then).
     public func markTurnEnded(_ key: SessionKey, now: Date) {
-        guard let i = sessions.firstIndex(where: { $0.key == key }), sessions[i].state == .working,
-              !sessions[i].awaitingAnswer else { return }
-        let s = sessions[i]
-        if (s.backgroundAgents ?? 0) + (s.backgroundCommands ?? 0) > 0 {
-            // The turn is over but async subagents or background commands still run.
-            guard s.inBackground != true else { return }
-            sessions[i].status = Self.backgroundLabel(agents: s.backgroundAgents ?? 0, commands: s.backgroundCommands ?? 0)
-            sessions[i].inBackground = true
-        } else {
-            sessions[i].state = .done
-            sessions[i].status = "Done"
+        update(key) { s in
+            guard s.state == .working, !s.awaitingAnswer, s.inBackground != true else { return }
+            if let ask = s.pendingAsk {
+                // Codex's async question still waits.
+                s.state = .question
+                s.status = ask.status
+                s.detail = ask.detail
+                s.awaitingAnswer = true
+                s.updatedAt = now
+            } else if s.backgroundWork > 0 {
+                // The turn is over but async subagents or background commands still run.
+                s.status = Self.backgroundLabel(agents: s.backgroundAgents ?? 0, commands: s.backgroundCommands ?? 0)
+                s.inBackground = true
+                s.updatedAt = now
+            } else {
+                s.finish("Done", at: now)
+            }
         }
-        sessions[i].updatedAt = now
+    }
+
+    /// The session's process is gone (closed window, crash, killed) without a `SessionEnd`
+    /// reaching the app: whatever the row showed, nothing runs or waits there any more.
+    public func processEnded(_ key: SessionKey, now: Date) {
+        update(key) { s in
+            s.pid = nil
+            s.pidStartedAt = nil
+            s.backgroundAgents = nil
+            s.backgroundCommands = nil
+            guard s.state != .done || s.inBackground == true else { return }
+            s.finish("Ended", at: now)
+        }
+    }
+
+    /// Changes one row in place; saves only when something actually changed.
+    private func update(_ key: SessionKey, _ body: (inout Session) -> Void) {
+        guard let i = sessions.firstIndex(where: { $0.key == key }) else { return }
+        update(i, body)
+    }
+
+    private func update(_ i: Int, _ body: (inout Session) -> Void) {
+        var s = sessions[i]
+        body(&s)
+        guard s != sessions[i] else { return }
+        sessions[i] = s
         changed()
     }
 
@@ -362,7 +409,7 @@ public final class SessionStore {
         switch e.name {
         case "UserPromptSubmit":
             return Next(state: .working, status: "Thinking")
-        case "PostToolUse":
+        case "PostToolUse", "PostToolUseFailure":
             if waiting, let current {
                 return Next(state: current.state, status: current.status, awaitingAnswer: true, detail: current.detail)
             }

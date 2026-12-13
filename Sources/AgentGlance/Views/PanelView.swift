@@ -207,7 +207,7 @@ struct SessionItem: View {
                        onMic: onMic,
                        onClose: onClose,
                        onStatusHover: { overStatus = $0; update() },
-                       limitResetsAt: session.halt == .usageLimit ? model.limitResetsAt(for: session.key.source) : nil)
+                       limitResetsAt: session.isHalted && session.halt == .usageLimit ? model.limitResetsAt(for: session.key.source) : nil)
             if model.dictatingKey == session.key {
                 DictationLine(transcript: model.transcript)
             } else if let preview {

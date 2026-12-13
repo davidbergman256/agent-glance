@@ -30,7 +30,8 @@ public enum JSONValue: Decodable, Sendable, Equatable {
     }
 }
 
-/// One hook invocation, as forwarded by `agent-glance-hook`: `{"source": "...", "payload": {hook JSON}}`.
+/// One hook invocation, as forwarded by `agent-glance-hook`:
+/// `{"source": "...", "pid": <the agent's process>, "payload": {hook JSON}}`.
 public struct HookEvent: Decodable, Sendable {
     public let source: Source
     public let name: String
@@ -43,8 +44,13 @@ public struct HookEvent: Decodable, Sendable {
     public let cwd: String?
     /// The prompt text, on `UserPromptSubmit`.
     public let prompt: String?
+    /// The agent process that ran the hook (absent from older hook builds).
+    public let pid: Int32?
+    /// When that process started, filled in by the app on arrival (to tell it from a later
+    /// process that reuses the number).
+    public var processStartedAt: Date?
 
-    private enum EnvelopeKeys: String, CodingKey { case source, payload }
+    private enum EnvelopeKeys: String, CodingKey { case source, pid, payload }
     private enum PayloadKeys: String, CodingKey {
         case name = "hook_event_name", sessionId = "session_id", transcriptPath = "transcript_path"
         case toolName = "tool_name", toolInput = "tool_input"
@@ -54,6 +60,7 @@ public struct HookEvent: Decodable, Sendable {
     public init(from decoder: Decoder) throws {
         let env = try decoder.container(keyedBy: EnvelopeKeys.self)
         source = try env.decode(Source.self, forKey: .source)
+        pid = (try? env.decodeIfPresent(Int32.self, forKey: .pid)).flatMap { $0.flatMap { $0 > 1 ? $0 : nil } }
         let p = try env.nestedContainer(keyedBy: PayloadKeys.self, forKey: .payload)
         name = try p.decode(String.self, forKey: .name)
         sessionId = try p.decode(String.self, forKey: .sessionId)

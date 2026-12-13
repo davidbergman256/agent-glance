@@ -12,7 +12,8 @@ func event(
     notificationType: String? = nil,
     message: String? = nil,
     prompt: String? = nil,
-    cwd: String? = nil
+    cwd: String? = nil,
+    pid: Int32? = nil
 ) throws -> HookEvent {
     var payload: [String: Any] = ["hook_event_name": name, "session_id": session, "transcript_path": "/tmp/\(session).jsonl"]
     if let tool { payload["tool_name"] = tool }
@@ -21,7 +22,8 @@ func event(
     if let message { payload["message"] = message }
     if let prompt { payload["prompt"] = prompt }
     if let cwd { payload["cwd"] = cwd }
-    let envelope: [String: Any] = ["source": source.rawValue, "payload": payload]
+    var envelope: [String: Any] = ["source": source.rawValue, "payload": payload]
+    if let pid { envelope["pid"] = pid }
     let data = try JSONSerialization.data(withJSONObject: envelope)
     return try JSONDecoder().decode(HookEvent.self, from: data)
 }
