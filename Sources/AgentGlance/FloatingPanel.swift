@@ -57,14 +57,23 @@ final class FloatingPanel: NSPanel {
 
     // MARK: - Position
 
-    private static let originKey = "panelTopLeftCorner"
+    /// Where the window's top-left corner is. The window now has `Theme.shadowMargin` of room
+    /// around the glass; a corner saved before that (old key) is moved out by that much so the
+    /// glass itself stays where it was.
+    private static let originKey = "panelWindowTopLeft"
+    private static let oldOriginKey = "panelTopLeftCorner"
 
     func savePosition() {
         UserDefaults.standard.set(NSStringFromPoint(NSPoint(x: frame.minX, y: frame.maxY)), forKey: Self.originKey)
     }
 
     private func restorePosition() {
-        if let saved = UserDefaults.standard.string(forKey: Self.originKey) {
+        var saved = UserDefaults.standard.string(forKey: Self.originKey)
+        if saved == nil, let old = UserDefaults.standard.string(forKey: Self.oldOriginKey) {
+            let p = NSPointFromString(old)
+            saved = NSStringFromPoint(NSPoint(x: p.x - Theme.shadowMargin, y: p.y + Theme.shadowMargin))
+        }
+        if let saved {
             let topLeft = NSPointFromString(saved)
             if NSScreen.screens.contains(where: { $0.frame.insetBy(dx: -20, dy: -20).contains(topLeft) }) {
                 setFrameTopLeftPoint(topLeft)
@@ -73,6 +82,6 @@ final class FloatingPanel: NSPanel {
         }
         guard let screen = NSScreen.main else { return }
         let visible = screen.visibleFrame
-        setFrameTopLeftPoint(NSPoint(x: visible.midX - 40, y: visible.maxY - 8))
+        setFrameTopLeftPoint(NSPoint(x: visible.midX - 40 - Theme.shadowMargin, y: visible.maxY - 8 + Theme.shadowMargin))
     }
 }

@@ -31,13 +31,17 @@ struct PanelView: View {
             list.hidden()
                 .environment(\.isMeasuringCopy, true)
                 .transaction { $0.animation = nil }
-                .onGeometryChange(for: CGSize.self, of: { $0.size }, action: onSize)
+                .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+                    // Room around the glass for its shadow.
+                    onSize(CGSize(width: size.width + 2 * Theme.shadowMargin, height: size.height + 2 * Theme.shadowMargin))
+                }
             GlassEffectContainer {
                 if expanded {
                     list
                         .overlay(alignment: .trailing) { resizeHandle }
-                        .glassEffect(.clear, in: .rect(cornerRadius: Theme.listCornerRadius, style: .continuous))
+                        .glassEffect(Theme.glass, in: .rect(cornerRadius: Theme.listCornerRadius, style: .continuous))
                         .glassEffectID("surface", in: glass)
+                        .glassDepth(RoundedRectangle(cornerRadius: Theme.listCornerRadius, style: .continuous))
                         .transition(.asymmetric(
                             insertion: .scale(scale: 0.6, anchor: .topLeading).combined(with: .opacity),
                             removal: .scale(scale: 0.6, anchor: .topLeading).combined(with: .opacity)))
@@ -45,14 +49,16 @@ struct PanelView: View {
                     CompactPill(sessions: model.store.sessions) {
                         onMic(model.store.mostRecentAttention)
                     }
-                    .glassEffect(.clear, in: .capsule)
+                    .glassEffect(Theme.glass.interactive(), in: .capsule)
                     .glassEffectID("surface", in: glass)
+                    .glassDepth(Capsule())
                     .transition(.opacity)
                     .onTapGesture(perform: toggleCompact)
                 }
             }
             .onHover(perform: hoverChanged)
         }
+        .padding(Theme.shadowMargin)
         .fixedSize()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }

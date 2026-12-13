@@ -30,6 +30,12 @@ enum Theme {
     static let status = Font.system(size: 11, weight: .regular, design: .monospaced)
     static let heading = Font.system(size: 10.5, weight: .semibold, design: .monospaced)
 
+    /// The panel's Liquid Glass: the standard variant, which bends and lights what's behind it
+    /// and keeps text legible on any wallpaper.
+    static let glass = Glass.regular
+    /// Clear space around the glass inside the window, for its shadow.
+    static let shadowMargin: CGFloat = 20
+
     static let rowHeight: CGFloat = 24
     static let dotSize: CGFloat = 9
     /// The pill is a capsule about 34 pt tall, so its corners are ~17 pt. The list uses the
