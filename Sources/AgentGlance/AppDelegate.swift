@@ -93,22 +93,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pinning = true
         let title = session.title
         Task {
+            defer { pinning = false }
+            // Opens the session where it is and says why it wasn't popped out, followed by what
+            // opening it found (so the notice never claims more than happened).
+            @MainActor func openInstead(_ why: String) async {
+                let opened = await focuser.open(session)
+                model.showNotice([why, opened.notice].compactMap { $0 }.joined(separator: " "))
+            }
+            // Only a session the Claude app holds has a window there to pop out.
+            if let why = await focuser.popoutUnavailable(session) {
+                await openInstead(why)
+                return
+            }
+            // Driving the Claude app needs Accessibility; this is when it is first needed.
+            guard AccessibilityPermission.isGranted() else {
+                await openInstead(PermissionHelp.accessibility)
+                return
+            }
             var outcome = await Task.detached(priority: .userInitiated) { ClaudePopout.open(title: title) }.value
-            if outcome == .notListed {
-                // Not in the sidebar as it stands: show the session in the main window, which
-                // lists it, and try once more.
-                focus(session)
-                try? await Task.sleep(for: .seconds(1.5))
+            if outcome == .notListed || outcome == .appNotRunning {
+                // Not in the sidebar as it stands, or Claude isn't running: show the session in
+                // the main window (which starts Claude and lists it) and try once more.
+                let wasRunning = outcome == .notListed
+                _ = await focuser.open(session)
+                try? await Task.sleep(for: .seconds(wasRunning ? 1.5 : 3))
                 outcome = await Task.detached(priority: .userInitiated) { ClaudePopout.open(title: title) }.value
             }
-            pinning = false
             switch outcome {
             case .pinned: break
             case .opened: model.showNotice("Opened in its own window. Couldn't pin it: use the pin in its title bar.")
             case .notListed: model.showNotice("Couldn't find \(title) in Claude's sidebar to pop it out.")
-            case .failed(let why):
-                focus(session)
-                model.showNotice(why)
+            case .appNotRunning: model.showNotice("Claude didn't open, so \(title) couldn't be popped out.")
+            case .needsAccessibility: await openInstead(PermissionHelp.accessibility)
+            case .controlsNotFound: await openInstead(ClaudePopout.controlsNotFoundNotice)
+            case .failed(let why): await openInstead(why)
             }
         }
     }

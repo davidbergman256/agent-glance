@@ -23,6 +23,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+import AgentGlanceCore
 import AppKit
 import ObjectiveC
 
@@ -39,6 +40,8 @@ enum GlassVariant: Int {
 /// Nothing is linked at compile time. If the selector disappears or changes type in a future
 /// macOS, the call does nothing and the glass stays at the system default. Calling an IMP with
 /// the wrong signature crashes, so the selector's type encoding is checked before the call.
+/// Off macOS 26 (the version it was tested on) or with `plainGlass` set, it isn't attempted at
+/// all and the glass is the public `NSGlassEffectView` default (see `PrivateAPIPolicy`).
 @MainActor
 enum GlassVariantBridge {
     private typealias IntegerSetter = @convention(c) (AnyObject, Selector, Int) -> Void
@@ -46,6 +49,7 @@ enum GlassVariantBridge {
     /// `true` when a matching setter was found and called.
     @discardableResult
     static func apply(_ variant: GlassVariant, to object: AnyObject) -> Bool {
+        guard PrivateAPIPolicy.allowedHere else { return false }
         let cls: AnyClass = object_getClass(object) ?? type(of: object)
         for name in ["set_variant:", "setVariant:"] {
             let selector = NSSelectorFromString(name)

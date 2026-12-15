@@ -1,3 +1,4 @@
+import AgentGlanceCore
 import AppKit
 import SwiftUI
 
@@ -27,6 +28,9 @@ private struct GlassBody: NSViewRepresentable {
 /// 2. Liquid Glass in its "bubbles" preset (see `GlassVariant`): the standard glass turns
 ///    flat and frosted in a window that isn't active, and this panel never is.
 /// 3. A dark face, stopping just short of the rim so the rim stays bright, for white text.
+///
+/// Layers 1 and 2's preset are private API, used only where `PrivateAPIPolicy` allows (macOS 26,
+/// `plainGlass` off). Elsewhere the panel is the public glass under the same dark face.
 final class GlassBodyView: NSView {
     var radius: CGFloat { didSet { needsLayout = true } }
     private let blur = BackdropBlurView(radius: Theme.glassBlur)
@@ -64,10 +68,11 @@ final class GlassBodyView: NSView {
 
 /// The window server's backdrop layer with a blur on it: it samples what is on screen behind
 /// the window and blurs it on the GPU, at no cost to the app. `CABackdropLayer` is what the
-/// system's own blurs are built on but is not public API; if a future macOS drops it this is
-/// nil and the glass goes without.
+/// system's own blurs are built on but is not public API; if a future macOS drops it, or
+/// `PrivateAPIPolicy` rules it out, this is nil and the glass goes without.
 final class BackdropBlurView: NSView {
     init?(radius: Double) {
+        guard PrivateAPIPolicy.allowedHere else { return nil }
         guard let layerClass = NSClassFromString("CABackdropLayer") as? CALayer.Type,
               let filterClass = NSClassFromString("CAFilter") as? NSObject.Type,
               let blur = filterClass.perform(NSSelectorFromString("filterWithType:"), with: "gaussianBlur")?

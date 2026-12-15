@@ -7,7 +7,7 @@ enum DictationError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .microphoneDenied: "Microphone access is off. Turn it on in System Settings → Privacy & Security."
+        case .microphoneDenied: PermissionHelp.microphone
         case .unsupportedLanguage: "On-device dictation doesn't support your language yet."
         case .noAudioFormat: "Couldn't start the microphone."
         }
