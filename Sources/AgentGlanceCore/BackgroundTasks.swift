@@ -124,28 +124,96 @@ public enum BackgroundTasks {
     }
 }
 
+/// One process's argument area as the kernel hands it out (`KERN_PROCARGS2`): a native
+/// `int argc`, the executable path, NUL padding up to the next word, the `argc` argument
+/// strings, then the environment (`NAME=value` strings, ending at an empty one). Parsing the
+/// layout, rather than searching the raw bytes, keeps an argument that happens to contain
+/// `NAME=` from being read as an environment variable, and the other way round: a login
+/// token is only ever taken from the environment. Only the environment variables a caller
+/// names are kept; the rest (other logins among them) are dropped while parsing.
+public struct ProcessArguments: Sendable, Equatable {
+    public var executablePath: String
+    public var arguments: [String]
+    /// The kept `NAME=value` entries, in the order the process has them.
+    public var environment: [String]
+
+    public init(executablePath: String, arguments: [String], environment: [String]) {
+        self.executablePath = executablePath
+        self.arguments = arguments
+        self.environment = environment
+    }
+
+    /// Nil when the buffer is too short for its own `argc` or ends inside the arguments (the
+    /// kernel truncates nothing, so that means it isn't a `KERN_PROCARGS2` buffer). Keeps only
+    /// the environment variables in `keepingEnvironment` (none by default).
+    public init?(procargs2 data: Data, keepingEnvironment names: Set<String> = []) {
+        let bytes = [UInt8](data)
+        let header = MemoryLayout<Int32>.size
+        guard bytes.count >= header else { return nil }
+        let argc = bytes.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
+        // A real process has a handful of arguments; anything absurd is a misread buffer.
+        guard argc >= 0, argc <= bytes.count else { return nil }
+        var i = header
+        /// The NUL-terminated string at `i` (to the buffer's end if unterminated), moving past it.
+        func string() -> String {
+            let end = bytes[i...].firstIndex(of: 0) ?? bytes.count
+            defer { i = min(end + 1, bytes.count) }
+            return String(decoding: bytes[i..<end], as: UTF8.self)
+        }
+        executablePath = string()
+        while i < bytes.count, bytes[i] == 0 { i += 1 }  // padding after the path
+        var arguments: [String] = []
+        for _ in 0..<argc {
+            guard i < bytes.count else { return nil }
+            arguments.append(string())
+        }
+        self.arguments = arguments
+        let wanted = names.map { Array(($0 + "=").utf8) }
+        var environment: [String] = []
+        while i < bytes.count, bytes[i] != 0 {
+            // Matched on the bytes, so an entry that isn't kept never becomes a string.
+            let end = bytes[i...].firstIndex(of: 0) ?? bytes.count
+            let entry = bytes[i..<end]
+            if wanted.contains(where: { entry.starts(with: $0) }) {
+                environment.append(String(decoding: entry, as: UTF8.self))
+            }
+            i = min(end + 1, bytes.count)
+        }
+        self.environment = environment
+    }
+
+    /// A variable's value from the environment block only (never from the arguments).
+    public func environmentValue(_ name: String) -> String? {
+        let prefix = name + "="
+        guard let entry = environment.first(where: { $0.hasPrefix(prefix) }) else { return nil }
+        let value = String(entry.dropFirst(prefix.count))
+        return value.isEmpty ? nil : value
+    }
+}
+
 /// When each Claude Code session's process started, keyed by session id (found as
 /// `--session-id=<id>` or `--resume=<id>` in the process arguments) and, for processes the
 /// Claude app starts ahead of time and hands a session later (no id in their arguments), by
 /// the app's own session id (`local_…`, from `CLAUDE_CODE_HOST_SESSION_ID` in their
 /// environment), which the app's session record maps to the session id.
 public enum SessionProcesses {
-    /// Every process named `processName` with its argument area (`KERN_PROCARGS2`: arguments,
-    /// then environment) and start time. Reads the process table directly (no `ps`); only
-    /// matching processes have their arguments read.
-    static func processes(named processName: String) -> [(args: Data, start: Date)] {
+    /// Every process named `processName` with its parsed argument area (`KERN_PROCARGS2`)
+    /// and start time, keeping only the environment variables in `keepingEnvironment`. Reads
+    /// the process table directly (no `ps`); only matching processes have their arguments read.
+    static func processes(named processName: String,
+                          keepingEnvironment names: Set<String>) -> [(args: ProcessArguments, start: Date)] {
         let count = proc_listallpids(nil, 0)
         guard count > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(count) + 64)
         let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
         guard n > 0 else { return [] }
-        var out: [(Data, Date)] = []
+        var out: [(ProcessArguments, Date)] = []
         let wanted = Array(processName.utf8)
         var name = [UInt8](repeating: 0, count: 64)
         for pid in pids.prefix(Int(n)) where pid > 0 {
             let length = Int(proc_name(pid, &name, UInt32(name.count)))
             guard length == wanted.count, name.prefix(length).elementsEqual(wanted),
-                  let args = arguments(pid) else { continue }
+                  let args = arguments(pid, keepingEnvironment: names) else { continue }
             guard let start = startTime(pid: pid) else { continue }
             out.append((args, start))
         }
@@ -162,8 +230,8 @@ public enum SessionProcesses {
     /// Session id (and Claude app session id) → when its newest process started.
     public static func startTimes(processName: String = "claude") -> [String: Date] {
         var out: [String: Date] = [:]
-        for p in processes(named: processName) {
-            for id in [sessionId(inArguments: p.args), hostSessionId(inArguments: p.args)].compactMap({ $0 }) {
+        for p in processes(named: processName, keepingEnvironment: [hostSessionVariable]) {
+            for id in [sessionId(in: p.args), hostSessionId(in: p.args)].compactMap({ $0 }) {
                 out[id] = max(out[id] ?? .distantPast, p.start)
             }
         }
@@ -182,53 +250,60 @@ public enum SessionProcesses {
         return out
     }
 
-    /// The raw argument area of a process (`KERN_PROCARGS2`).
-    static func arguments(_ pid: pid_t) -> Data? {
+    /// A process's argument area (`KERN_PROCARGS2`), parsed, keeping only the environment
+    /// variables in `keepingEnvironment`.
+    static func arguments(_ pid: pid_t, keepingEnvironment names: Set<String> = []) -> ProcessArguments? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return nil }
         var buf = Data(count: size)
         let ok = buf.withUnsafeMutableBytes { sysctl(&mib, 3, $0.baseAddress, &size, nil, 0) } == 0
-        return ok ? buf.prefix(size) : nil
+        return ok ? ProcessArguments(procargs2: buf.prefix(size), keepingEnvironment: names) : nil
     }
 
     /// `--session-id` first: a forked session's process has `--resume=<parent> --fork-session
     /// --session-id=<its own id>`.
-    static let flags = ["--session-id=", "--session-id\0", "--resume=", "--resume\0"].map { Data($0.utf8) }
-
-    /// A variable's value from a process's environment (it follows the arguments in
-    /// `KERN_PROCARGS2`).
-    public static func environmentValue(_ name: String, inArguments args: Data) -> String? {
-        guard let r = args.range(of: Data(("\0" + name + "=").utf8)) else { return nil }
-        let value = args[r.upperBound...].prefix { $0 != 0 }
-        return value.isEmpty ? nil : String(data: value, encoding: .utf8)
-    }
+    static let flags = ["--session-id", "--resume"]
 
     /// One environment variable of every process named `processName`, newest process first,
     /// without repeats. The Claude app hands the Claude Code processes it runs a current login
-    /// this way (`CLAUDE_CODE_OAUTH_TOKEN`).
+    /// this way (`CLAUDE_CODE_OAUTH_TOKEN`). Callers that read logins must only do so with the
+    /// user's consent.
     public static func environmentValues(_ name: String, processName: String = "claude") -> [String] {
         var seen = Set<String>()
-        return processes(named: processName).sorted { $0.start > $1.start }
-            .compactMap { environmentValue(name, inArguments: $0.args) }
+        return processes(named: processName, keepingEnvironment: [name]).sorted { $0.start > $1.start }
+            .compactMap { $0.args.environmentValue(name) }
             .filter { seen.insert($0).inserted }
     }
 
-    /// The Claude app's id for the session a process serves (`local_<uuid>`), from its environment.
-    public static func hostSessionId(inArguments args: Data) -> String? {
-        guard let id = environmentValue("CLAUDE_CODE_HOST_SESSION_ID", inArguments: args),
+    static let hostSessionVariable = "CLAUDE_CODE_HOST_SESSION_ID"
+
+    /// The Claude app's id for the session a process serves (`local_<uuid>`), from its
+    /// environment (parsed keeping `hostSessionVariable`).
+    public static func hostSessionId(in args: ProcessArguments) -> String? {
+        guard let id = args.environmentValue(hostSessionVariable),
               id.hasPrefix("local_"), id.count < 100 else { return nil }
         return id
     }
 
-    /// The session id after `--resume`/`--session-id` (as `--flag=<id>` or `--flag <id>`).
-    public static func sessionId(inArguments args: Data) -> String? {
+    /// The session id after `--session-id`/`--resume` in the arguments (as `--flag=<id>` or
+    /// `--flag <id>`).
+    public static func sessionId(in args: ProcessArguments) -> String? {
+        let argv = args.arguments
         for flag in flags {
-            guard let r = args.range(of: flag) else { continue }
-            let idBytes = args[r.upperBound...].prefix(36)
-            guard idBytes.count == 36, let id = String(data: idBytes, encoding: .utf8),
-                  UUID(uuidString: id) != nil else { continue }
-            return id.lowercased()
+            for (i, arg) in argv.enumerated() {
+                let value: String
+                if arg.hasPrefix(flag + "=") {
+                    value = String(arg.dropFirst(flag.count + 1))
+                } else if arg == flag, i + 1 < argv.count {
+                    value = argv[i + 1]
+                } else {
+                    continue
+                }
+                let id = String(value.prefix(36))
+                guard id.count == 36, UUID(uuidString: id) != nil else { continue }
+                return id.lowercased()
+            }
         }
         return nil
     }

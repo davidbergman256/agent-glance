@@ -1,13 +1,16 @@
 import AgentGlanceCore
 import Foundation
+import Synchronization
 
 /// Follows Claude Code sessions running in the cloud (claude.ai/code, the Claude app's cloud
 /// sessions) by listing them from the Claude Code API: every second while one is working or
-/// waiting, every 3 s otherwise (one request is ~140 ms and ~20 KB). Failures back off up to a
-/// minute, and a 429's Retry-After is honored.
+/// waiting, every 10 s otherwise (one request is ~140 ms and ~20 KB). Failures back off up to a
+/// minute, a 429's Retry-After is honored, and an endpoint that keeps answering 404/410 stops
+/// the polling (see `CloudPollSchedule`).
 ///
 /// It signs in read-only with a login Claude already keeps current (see `Credentials`) and
-/// never renews or writes one itself.
+/// never renews or writes one itself. Nothing is read or asked before `start()`, which the app
+/// calls only once the user has agreed to follow cloud sessions.
 @MainActor
 final class CloudPoller {
     private var loop: Task<Void, Never>?
@@ -17,21 +20,24 @@ final class CloudPoller {
     var onSessions: ([CloudSession]) -> Void = { _ in }
     var onProblem: (String?) -> Void = { _ in }
 
-    static let busyInterval: TimeInterval = 1
-    static let idleInterval: TimeInterval = 3
-    static let maxBackoff: TimeInterval = 60
-    private var failures = 0
-    private var retryAfter: TimeInterval?
+    private var schedule = CloudPollSchedule()
 
     var isRunning: Bool { loop != nil }
 
     func start() {
         guard loop == nil else { return }
+        schedule = CloudPollSchedule()
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.pollOnce()
-                try? await Task.sleep(for: .seconds(self.nextDelay()))
+                guard !Task.isCancelled else { return }
+                if self.schedule.givenUp {
+                    // Leave the problem showing; `start()` again (cloud off and on) retries.
+                    self.loop = nil
+                    return
+                }
+                try? await Task.sleep(for: .seconds(self.schedule.nextDelay(busy: self.busy())))
             }
         }
     }
@@ -39,34 +45,32 @@ final class CloudPoller {
     func stop() {
         loop?.cancel()
         loop = nil
+        schedule = CloudPollSchedule()
         onProblem(nil)
+        // Drop the login held in memory: turning cloud off withdraws the consent to use it.
+        Task { [client] in await client.forget() }
     }
 
-    func pollOnce() async {
+    private func pollOnce() async {
         switch await client.list() {
         case .success(let sessions):
-            failures = 0
-            retryAfter = nil
+            guard !Task.isCancelled else { return }
+            schedule.recordSuccess()
             onProblem(nil)
             onSessions(sessions)
         case .failure(let problem):
+            guard !Task.isCancelled else { return }
             // Keep the rows as they are; just say why they may be stale.
-            failures += 1
-            retryAfter = problem.retryAfter
-            onProblem(problem.message)
+            schedule.recordFailure(status: problem.status, retryAfter: problem.retryAfter)
+            onProblem(schedule.givenUp ? CloudPollSchedule.unavailableMessage : problem.message)
         }
-    }
-
-    private func nextDelay() -> TimeInterval {
-        let base = busy() ? Self.busyInterval : Self.idleInterval
-        guard failures > 0 else { return base }
-        let backoff = min(Self.maxBackoff, Self.idleInterval * pow(2, Double(min(failures, 6) - 1)))
-        return max(backoff, retryAfter ?? 0)
     }
 }
 
 struct CloudProblem: Error {
     let message: String
+    /// The HTTP status, when the server answered.
+    var status: Int?
     var retryAfter: TimeInterval?
 }
 
@@ -75,35 +79,51 @@ actor CloudClient {
     /// once, not on every poll).
     private var token: String?
     private var org: String?
-    private let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.waitsForConnectivity = false
-        return URLSession(configuration: config)
-    }()
+    private let session = TokenRedirectGuard.session()
+    /// Bumped by `forget()`, so a poll that was in flight when it ran doesn't keep its login.
+    private var generation = 0
+
+    /// Forgets the login and organization, so nothing is kept once cloud following is off.
+    func forget() {
+        generation += 1
+        token = nil
+        org = nil
+    }
 
     func list() async -> Result<[CloudSession], CloudProblem> {
+        let started = generation
         if org == nil { org = Credentials.organizationId() }
         guard let org else {
             return .failure(CloudProblem(message: "Cloud: no Claude organization in ~/.claude.json"))
         }
-        guard let (result, login) = await Credentials.firstAccepted(remembered: token, attempt: { await self.fetch(token: $0, org: org) },
-                                                                     refused: { if case .failure(.unauthorized) = $0 { true } else { false } })
-        else {
+        let attempt = await Credentials.firstAccepted(remembered: token, attempt: { await self.fetch(token: $0, org: org) },
+                                                      refused: { if case .failure(.unauthorized) = $0 { true } else { false } })
+        switch attempt {
+        case .noLogin(let keychainPaused):
             token = nil
             self.org = nil  // maybe signed in to another account since
-            return .failure(CloudProblem(message: "Cloud: no current Claude login (open the Claude app, or run `claude`)"))
-        }
-        token = login
-        switch result {
-        case .success(let rows): return .success(rows)
-        case .failure(.unauthorized): return .failure(CloudProblem(message: "Cloud: login refused"))
-        case .failure(.other(let text)): return .failure(CloudProblem(message: "Cloud: \(text)"))
-        case .failure(.rateLimited(let after)): return .failure(CloudProblem(message: "Cloud: rate limited, retrying", retryAfter: after))
+            return .failure(CloudProblem(message: keychainPaused
+                ? "Cloud: the keychain didn't allow reading the Claude login"
+                : "Cloud: no current Claude login (open the Claude app, or run `claude`)"))
+        case .refused:
+            token = nil
+            self.org = nil
+            return .failure(CloudProblem(message: "Cloud: login refused", status: 401))
+        case .accepted(let result, let login):
+            if generation == started, !Task.isCancelled { token = login }
+            switch result {
+            case .success(let rows): return .success(rows)
+            case .failure(.unauthorized): return .failure(CloudProblem(message: "Cloud: login refused", status: 401))
+            case .failure(.http(let code)): return .failure(CloudProblem(message: "Cloud: HTTP \(code)", status: code))
+            case .failure(.unrecognized): return .failure(CloudProblem(message: "Cloud: unrecognized response", status: 200))
+            case .failure(.offline): return .failure(CloudProblem(message: "Cloud: offline"))
+            case .failure(.rateLimited(let after)):
+                return .failure(CloudProblem(message: "Cloud: rate limited, retrying", status: 429, retryAfter: after))
+            }
         }
     }
 
-    private enum FetchError: Error { case unauthorized, rateLimited(TimeInterval?), other(String) }
+    private enum FetchError: Error { case unauthorized, rateLimited(TimeInterval?), http(Int), unrecognized, offline }
 
     private func fetch(token: String, org: String) async -> Result<[CloudSession], FetchError> {
         var request = URLRequest(url: CloudSessions.listURL)
@@ -111,63 +131,113 @@ actor CloudClient {
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         request.setValue(org, forHTTPHeaderField: "x-organization-uuid")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        do {
-            let (data, response) = try await session.data(for: request)
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if code == 401 || code == 403 { return .failure(.unauthorized) }
-            if code == 429 {
-                let after = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-                return .failure(.rateLimited(after))
-            }
-            guard code == 200, let rows = CloudSessions.parse(data) else { return .failure(.other("HTTP \(code)")) }
+        guard let (data, response) = try? await session.data(for: request) else { return .failure(.offline) }
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        switch code {
+        case 401, 403: return .failure(.unauthorized)
+        case 429:
+            let after = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+            return .failure(.rateLimited(after))
+        case 200:
+            guard let rows = CloudSessions.parse(data) else { return .failure(.unrecognized) }
             return .success(rows)
-        } catch {
-            return .failure(.other("offline"))
+        default:
+            return .failure(.http(code))
         }
     }
 }
 
-/// The claude CLI's saved login, read through `security` (the same way the CLI reads it, so
-/// macOS doesn't ask for keychain access).
+/// The URLSession every request carrying a login goes through. Its delegate refuses a redirect
+/// to any other host (or off https) for a request with an `Authorization` header, so the token
+/// can't be forwarded somewhere else; the refused redirect comes back as its 3xx answer.
+final class TokenRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+    static func session() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.waitsForConnectivity = false
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        return URLSession(configuration: config, delegate: TokenRedirectGuard(), delegateQueue: nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? {
+        let original = task.originalRequest
+        let carriesToken = original?.value(forHTTPHeaderField: "Authorization") != nil
+            || request.value(forHTTPHeaderField: "Authorization") != nil
+        return RedirectPolicy.allows(from: original?.url ?? response.url, to: request.url, carriesToken: carriesToken) ? request : nil
+    }
+}
+
+/// The logins this app may borrow, read-only: the claude CLI's (keychain, through `security`,
+/// the same way the CLI reads it, so macOS doesn't ask for keychain access) and the one the
+/// Claude app hands the Claude Code processes it runs. Only called once the user has agreed to
+/// usage meters or cloud sessions. Tokens are never logged or written anywhere.
 enum Credentials {
-    struct Token: Equatable { let token: String; let expiresAt: Date?
+    struct Token: Equatable, Sendable { let token: String; let expiresAt: Date?
         var expired: Bool { expiresAt.map { $0 < Date().addingTimeInterval(120) } ?? false }
     }
 
-    /// A login to call claude.ai APIs with: the claude CLI's own (keychain) while it is
-    /// current, else the one the Claude app hands the Claude Code processes it runs.
-    static func read() -> Token? { candidates().first }
+    /// The result of trying the logins in turn.
+    enum Attempt<T> {
+        /// An answer that wasn't a refusal, with the login that got it.
+        case accepted(T, login: String)
+        /// Every login found was refused; the last refusal.
+        case refused(T)
+        /// No login to try. `keychainPaused`: the keychain failed earlier and isn't asked.
+        case noLogin(keychainPaused: Bool)
+    }
 
     /// Runs `attempt` with the login that worked last; only when that one is refused (or there
-    /// is none yet) reads the others (keychain, process table) and tries them in turn. Returns
-    /// the first answer that isn't a refusal, with the login that got it; nil if all refused.
+    /// is none yet) reads the others (keychain, process table) and tries them in turn.
     static func firstAccepted<T>(remembered: String?, isolation: isolated (any Actor)? = #isolation,
-                                 attempt: (String) async -> T, refused: (T) -> Bool) async -> (T, String)? {
+                                 attempt: (String) async -> T, refused: (T) -> Bool) async -> Attempt<T> {
+        var lastRefusal: T?
         if let remembered {
             let result = await attempt(remembered)
-            if !refused(result) { return (result, remembered) }
+            if !refused(result) { return .accepted(result, login: remembered) }
+            lastRefusal = result
         }
-        for login in candidates().prefix(4) where login.token != remembered {
+        for login in await candidates().prefix(4) where login.token != remembered {
             let result = await attempt(login.token)
-            if !refused(result) { return (result, login.token) }
+            if !refused(result) { return .accepted(result, login: login.token) }
+            lastRefusal = result
         }
-        return nil
+        if let lastRefusal { return .refused(lastRefusal) }
+        return .noLogin(keychainPaused: keychainPaused)
     }
 
     /// Every usable login, best first. The CLI's keychain login is only kept fresh while the
     /// CLI itself is used; the Claude app renews its own and passes it to each Claude Code
-    /// process it starts (`CLAUDE_CODE_OAUTH_TOKEN`), so the newest such process has a current one.
-    static func candidates() -> [Token] {
+    /// process it starts (`CLAUDE_CODE_OAUTH_TOKEN`, taken only from the environment block),
+    /// so the newest such process has a current one.
+    static func candidates() async -> [Token] {
         var tokens: [Token] = []
-        if let cli = keychain(), !cli.expired { tokens.append(cli) }
+        if let cli = await keychain(), !cli.expired { tokens.append(cli) }
         for value in SessionProcesses.environmentValues("CLAUDE_CODE_OAUTH_TOKEN") where !tokens.contains(where: { $0.token == value }) {
             tokens.append(Token(token: value, expiresAt: nil))
         }
         return tokens
     }
 
-    static func keychain() -> Token? {
-        guard let out = Shell.run("/usr/bin/security", ["find-generic-password", "-s", "Claude Code-credentials", "-w"], timeout: 10),
+    // MARK: Keychain
+
+    private static let keychainState = Mutex(KeychainBackoff())
+
+    /// The keychain refused (prompt denied or cancelled), or failed in another way within the
+    /// last `KeychainBackoff.temporaryPause`, and isn't being asked.
+    static var keychainPaused: Bool { keychainState.withLock { $0.paused } }
+
+    /// Lets the keychain be asked again after a failure. Wired to the user's explicit retry
+    /// (turning usage limits back on, or a menu action).
+    static func resetKeychainBackoff() { keychainState.withLock { $0.reset() } }
+
+    static func keychain() async -> Token? {
+        guard !keychainPaused else { return nil }
+        let result = await Shell.run("/usr/bin/security", ["find-generic-password", "-s", "Claude Code-credentials", "-w"], timeout: 10)
+        let answer = KeychainAnswer(exitStatus: result?.status)
+        keychainState.withLock { $0.record(answer) }
+        guard answer == .found, let out = result?.output,
               let obj = (try? JSONSerialization.jsonObject(with: out)) as? [String: Any],
               let oauth = obj["claudeAiOauth"] as? [String: Any],
               let token = oauth["accessToken"] as? String, !token.isEmpty else { return nil }
@@ -187,8 +257,23 @@ enum Credentials {
 enum Shell {
     private final class Box: @unchecked Sendable { var data = Data() }
 
-    /// Runs a program and returns its standard output, or nil if it failed or timed out.
-    static func run(_ path: String, _ args: [String], timeout: TimeInterval) -> Data? {
+    struct Result: Sendable {
+        let status: Int32
+        let output: Data
+    }
+
+    /// Runs a program and returns its exit status and standard output, or nil if it couldn't
+    /// start or timed out. The wait happens on a GCD thread, never on Swift's cooperative pool
+    /// (a keychain prompt can keep `security` waiting for the whole timeout).
+    static func run(_ path: String, _ args: [String], timeout: TimeInterval) async -> Result? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: runBlocking(path, args, timeout: timeout))
+            }
+        }
+    }
+
+    private static func runBlocking(_ path: String, _ args: [String], timeout: TimeInterval) -> Result? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = args
@@ -212,6 +297,6 @@ enum Shell {
             return nil
         }
         _ = reading.wait(timeout: .now() + 2)
-        return process.terminationStatus == 0 ? box.data : nil
+        return Result(status: process.terminationStatus, output: box.data)
     }
 }

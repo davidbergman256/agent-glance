@@ -9,7 +9,7 @@ import ApplicationServices
 /// that opens a session popped out, so this drives the app the way a person would, through
 /// Accessibility: the session's menu in the sidebar, Open in → New window, then the pin in the
 /// new window's title bar. It depends on the Claude app's English labels; when one is missing
-/// it stops and reports, and the caller opens the session the normal way.
+/// it stops and reports which step failed, and the caller opens the session the normal way.
 ///
 /// Keys go to the Claude app only, and only while the control they are meant for has the
 /// keyboard focus there, so a key can never land in a prompt.
@@ -18,10 +18,22 @@ enum ClaudePopout {
         case pinned
         /// The window is open, but its pin could not be turned on.
         case opened
-        /// The session is not listed in the app's main window right now.
+        /// The session is not listed in the app's main window right now (or the app has no
+        /// window open).
         case notListed
+        /// The Claude app isn't running.
+        case appNotRunning
+        /// Agent Glance isn't allowed to use Accessibility.
+        case needsAccessibility
+        /// The app's sidebar rows or menu items weren't where they should be: the app is in
+        /// another language, its sidebar is hidden, or a new version changed them.
+        case controlsNotFound
         case failed(String)
     }
+
+    /// The notice for `.controlsNotFound`.
+    static let controlsNotFoundNotice =
+        "Couldn't find Claude's session controls. ⌘-click needs the Claude app in English, with its sidebar showing."
 
     private static let mainTitle = "Claude"
     private static let pinLabel = "Keep window on top"
@@ -33,11 +45,9 @@ enum ClaudePopout {
 
     /// Blocks for up to several seconds: call it off the main thread.
     static func open(title: String) -> Outcome {
-        guard AXIsProcessTrusted() else {
-            return .failed("Allow Agent Glance under Accessibility in System Settings to pin windows.")
-        }
+        guard AXIsProcessTrusted() else { return .needsAccessibility }
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: DeepLinks.bundleId(.claude)).first else {
-            return .notListed
+            return .appNotRunning
         }
         let pid = app.processIdentifier
         let root = AXUIElementCreateApplication(pid)
@@ -49,15 +59,23 @@ enum ClaudePopout {
             return pin(existing, root: root, pid: pid)
         }
 
-        guard let main = AX.children(root, kAXWindowsAttribute).first(where: { AX.string($0, kAXTitleAttribute) == mainTitle }),
-              let row = AX.find(in: main, roles: ["AXPopUpButton"], match: { $0 == rowPrefix + title }).first else {
+        guard let main = AX.children(root, kAXWindowsAttribute).first(where: { AX.string($0, kAXTitleAttribute) == mainTitle }) else {
             return .notListed
+        }
+        guard let row = AX.find(in: main, roles: ["AXPopUpButton"], match: { $0 == rowPrefix + title }).first else {
+            // No row at all under the English label means the labels, not the session, are missing.
+            let anyRow = !AX.find(in: main, roles: ["AXPopUpButton"], match: { $0.hasPrefix(rowPrefix) }).isEmpty
+            return anyRow ? .notListed : .controlsNotFound
         }
         // The row's context menu opens with the keyboard focus on its first item, "Open in".
         AXUIElementPerformAction(row.element, kAXShowMenuAction as CFString)
-        guard wait(1.2, until: { focus(root)?.label == openInLabel }) else {
+        guard wait(1.2, until: { focus(root)?.role == "AXMenuItem" }) else {
             closeMenu(root: root, pid: pid)
             return .failed("Claude's session menu didn't open.")
+        }
+        guard wait(0.4, until: { focus(root)?.label == openInLabel }) else {
+            closeMenu(root: root, pid: pid)
+            return .controlsNotFound
         }
         guard press(.right, on: openInLabel, root: root, pid: pid),
               wait(1.2, until: { focus(root).map { $0.role == "AXMenuItem" && $0.label != openInLabel } ?? false }) else {
@@ -72,7 +90,7 @@ enum ClaudePopout {
         }
         guard press(.return, on: newWindowLabel, root: root, pid: pid) else {
             closeMenu(root: root, pid: pid)
-            return .failed("Claude's menu has no New window item.")
+            return .controlsNotFound
         }
         var opened: Popout?
         guard wait(5, until: { opened = popout(titled: title, in: root); return opened != nil }), let opened else {

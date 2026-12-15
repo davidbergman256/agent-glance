@@ -1,6 +1,6 @@
 import Foundation
 
-/// Links that open one exact session in its desktop app (both confirmed by hand, see docs/spike-findings.md).
+/// Links that open one exact session in its desktop app (both confirmed by hand, see "Hooks and deep links" in docs/reverse-engineering-notes.md).
 public enum DeepLinks {
     public static func bundleId(_ source: Source) -> String {
         switch source {

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 /// Listens on a Unix socket for envelopes from `agent-glance-hook`: one JSON message per
 /// connection, read to EOF. Idle cost is zero: it only wakes when a hook connects.
@@ -88,6 +89,26 @@ public final class EventSocketServer: @unchecked Sendable {
             if n < 0, errno == EAGAIN || errno == EINTR { continue }  // a slow writer: until the deadline
             break  // EOF or an error
         }
-        if let event = try? JSONDecoder().decode(HookEvent.self, from: data) { onEvent(event) }
+        guard !data.isEmpty else { return }
+        do {
+            onEvent(try JSONDecoder().decode(HookEvent.self, from: data))
+        } catch {
+            // Never the payload itself: it can hold prompts, commands and paths.
+            let name = Self.eventName(in: data) ?? "unknown"
+            log.error("Dropped a hook message that didn't decode: event \(name, privacy: .public), \(data.count) bytes")
+        }
+    }
+
+    private static let log = Logger(subsystem: "com.agentglance.app", category: "socket")
+
+    /// Just the hook event's name, for the log line when the rest doesn't decode.
+    static func eventName(in data: Data) -> String? {
+        struct Envelope: Decodable {
+            struct Payload: Decodable { let hook_event_name: String? }
+            let payload: Payload?
+        }
+        guard let name = (try? JSONDecoder().decode(Envelope.self, from: data))?.payload?.hook_event_name,
+              name.count <= 64, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+        return name
     }
 }

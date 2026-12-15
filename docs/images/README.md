@@ -1,0 +1,1 @@
+`panel.png`: the README screenshot. It shows a demo session list (harmless made-up titles, working, needs-permission, waiting and done rows, Claude Code and Codex). Retake it the same way, with no real titles, paths or usage numbers.

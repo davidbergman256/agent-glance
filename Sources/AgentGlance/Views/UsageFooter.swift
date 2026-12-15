@@ -5,9 +5,11 @@ import SwiftUI
 /// small meter ("5h ▬▬── 13%"), laid out as a grid so the providers' meters line up in
 /// columns. A used-up limit shows a clock and the time to its reset in place of its bar and
 /// number ("⟲ 2h 14m", or the weekday when a day or more away). Hover a meter for the exact
-/// reset time.
+/// reset time and, when the last refresh failed, why ("Last refresh failed: HTTP 503").
 struct UsageFooter: View {
     let usage: [ProviderUsage]
+    /// Why each provider's last live refresh failed (`UsagePoller.failures`).
+    var failures: [Source: UsageFailure] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -19,8 +21,8 @@ struct UsageFooter: View {
             TimelineView(.periodic(from: .now, by: 15)) { context in
                 // Bars when they fit; numbers alone in a narrow list.
                 ViewThatFits(in: .horizontal) {
-                    UsageGrid(usage: usage, bars: true, now: context.date)
-                    UsageGrid(usage: usage, bars: false, now: context.date)
+                    UsageGrid(usage: usage, failures: failures, bars: true, now: context.date)
+                    UsageGrid(usage: usage, failures: failures, bars: false, now: context.date)
                 }
             }
         }
@@ -32,6 +34,7 @@ struct UsageFooter: View {
 
 private struct UsageGrid: View {
     let usage: [ProviderUsage]
+    let failures: [Source: UsageFailure]
     let bars: Bool
     let now: Date
 
@@ -40,15 +43,17 @@ private struct UsageGrid: View {
             ForEach(usage, id: \.source) { provider in
                 // Older than 10 minutes (for example Codex numbers from its last session log).
                 let stale = now.timeIntervalSince(provider.fetchedAt) > 600
+                let failure = failures[provider.source]
                 GridRow {
                     Text(provider.source == .codex ? "Codex" : "Claude")
                         .font(Theme.heading)
                         .foregroundStyle(Theme.text3)
                         .padding(.trailing, 6)
                         .opacity(stale ? 0.6 : 1)
-                        .help(stale ? "As of \(provider.fetchedAt.formatted(date: .omitted, time: .shortened))" : "")
+                        .help(Self.joined(stale ? "As of \(provider.fetchedAt.formatted(date: .omitted, time: .shortened))" : "",
+                                          failure?.hoverText))
                     ForEach(Array(provider.windows.enumerated()), id: \.offset) { _, window in
-                        meterCells(window, dim: stale)
+                        meterCells(window, dim: stale, failure: failure)
                     }
                 }
             }
@@ -60,8 +65,8 @@ private struct UsageGrid: View {
     /// Three grid cells per window: label, bar, value. The value column is trailing-aligned so
     /// "6%" and "17%" end at the same place.
     @ViewBuilder
-    private func meterCells(_ window: UsageWindow, dim: Bool) -> some View {
-        let tip = help(window)
+    private func meterCells(_ window: UsageWindow, dim: Bool, failure: UsageFailure?) -> some View {
+        let tip = Self.joined(help(window), failure?.hoverText)
         let opacity = dim ? 0.6 : 1
         Text(window.label)
             .foregroundStyle(Theme.text2)
@@ -119,6 +124,11 @@ private struct UsageGrid: View {
         return percent >= 90 ? Color(nsColor: .systemRed)
             : percent >= 75 ? Color(nsColor: .systemOrange)
             : Color.primary.opacity(0.55)
+    }
+
+    /// Hover lines, skipping empty ones.
+    static func joined(_ lines: String?...) -> String {
+        lines.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private func help(_ window: UsageWindow) -> String {
