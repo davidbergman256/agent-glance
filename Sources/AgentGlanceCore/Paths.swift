@@ -2,13 +2,30 @@ import Darwin
 import Foundation
 
 public enum Paths {
-    /// `~/Library/Application Support/AgentGlance`, created on first access.
+    /// `~/Library/Application Support/AgentGlance`, created on access and kept private to the
+    /// user (0700): it holds the event socket any local process could otherwise write fake
+    /// events to, the saved rows with session titles, and the hook helper the agents run.
     public static var supportDir: URL {
         let dir = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/AgentGlance", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        ensurePrivateDirectory(dir)
         return dir
     }
+
+    /// Creates `dir` as 0700, or tightens it to 0700 when it exists with group or other access
+    /// (earlier versions created it with the default 0755). Best effort: a failure here must
+    /// not stop the app, and the next access tries again.
+    static func ensurePrivateDirectory(_ dir: URL) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard let mode = (try? fm.attributesOfItem(atPath: dir.path)[.posixPermissions] as? NSNumber)?.intValue,
+              mode & 0o077 != 0 else { return }
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+    }
+
+    /// Where the hook helper is installed: a path that never changes, so the hook command in
+    /// the agents' settings survives the app being moved, updated or translocated.
+    public static var helperDir: URL { supportDir.appendingPathComponent("bin", isDirectory: true) }
 
     /// The Unix socket `agent-glance-hook` writes to.
     public static var socket: URL { supportDir.appendingPathComponent("events.sock") }
