@@ -67,6 +67,40 @@ struct SubagentTests {
         #expect(row.state == .done)
     }
 
+    /// Ultracode: a Workflow's subagents report under the parent session id and keep calling
+    /// tools after the parent's turn ended.
+    @Test func workflowSubagentToolCallsDontReopenAFinishedRow() throws {
+        store.apply(try event("UserPromptSubmit", prompt: "go"), now: t0)
+        store.apply(try event("Stop"), now: t0)
+        #expect(row.state == .done)
+        store.apply(try event("PreToolUse", tool: "Read", agentId: "a1"), now: t0)
+        store.apply(try event("PostToolUse", tool: "Read", agentId: "a1"), now: t0)
+        #expect(row.state == .done)
+        #expect(row.status == "Done")
+        // The sweep finds the running Workflow: background work until its notice.
+        store.applyBackground(agents: 1, commands: 0, for: key, now: t0)
+        #expect(row.state == .working)
+        #expect(row.inBackground == true)
+        store.apply(try event("PostToolUse", tool: "Grep", agentId: "a2"), now: t0)
+        #expect(row.status == "1 subagent")
+        store.applyBackground(agents: 0, commands: 0, for: key, now: t0)
+        #expect(row.state == .done)
+    }
+
+    @Test func workflowLaunchedDuringTheTurnKeepsTheRowInBackground() throws {
+        store.apply(try event("UserPromptSubmit", prompt: "go"), now: t0)
+        store.apply(try event("PostToolUse", tool: "Workflow"), now: t0)
+        store.applyBackground(agents: 1, commands: 0, for: key, now: t0)
+        store.apply(try event("Stop"), now: t0)
+        #expect(row.state == .working)
+        #expect(row.status == "1 subagent")
+        store.apply(try event("PostToolUse", tool: "Bash", agentId: "a1"), now: t0)
+        #expect(row.status == "1 subagent")
+        #expect(row.inBackground == true)
+        store.applyBackground(agents: 0, commands: 0, for: key, now: t0)
+        #expect(row.state == .done)
+    }
+
     @Test func countDroppingToZeroMidTurnGoesBackToThinking() throws {
         store.apply(try event("UserPromptSubmit", prompt: "go"), now: t0)
         store.applyBackground(agents: 1, commands: 0, for: key, now: t0)
