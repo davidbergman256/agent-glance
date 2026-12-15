@@ -2,7 +2,8 @@ import Darwin
 import Foundation
 
 /// Background work a Claude Code session started and hasn't heard back from: `Bash` with
-/// `run_in_background` (or moved to the background on timeout) and async subagents. Claude
+/// `run_in_background` (or moved to the background on timeout), async subagents and Workflow
+/// runs. Claude
 /// Code writes a `<task-notification>` naming the task's id when one finishes, fails or is
 /// stopped, so the ones without a notification are still running.
 public enum BackgroundTasks {
@@ -72,8 +73,11 @@ public enum BackgroundTasks {
         guard isLaunch || isNotice,
               let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
         if isLaunch, obj["type"] as? String == "user", let result = obj["toolUseResult"] as? [String: Any] {
+            // Async subagents name their `agentId`; a Workflow run (many subagents, one
+            // completion notice) names only its `taskId`.
+            let async = result["status"] as? String == "async_launched"
             let id = result["backgroundTaskId"] as? String
-                ?? (result["status"] as? String == "async_launched" ? result["agentId"] as? String : nil)
+                ?? (async ? (result["agentId"] as? String ?? result["taskId"] as? String) : nil)
             if let id, !scan.finished.contains(id) {
                 scan.running[id] = (obj["timestamp"] as? String).flatMap(ISODate.parse) ?? Date()
                 if result["backgroundTaskId"] == nil { scan.agents.insert(id) }

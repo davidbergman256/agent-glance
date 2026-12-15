@@ -30,6 +30,27 @@ struct BackgroundTasksTests {
                 #expect(BackgroundTasks.counts(scan, processStartedAt: launchTime.addingTimeInterval(-60)) == (1, 1))
     }
 
+    /// The Workflow tool's result, as Claude Code writes it: no `agentId`, only `taskId`.
+    func workflow(_ id: String) -> String {
+        line(["type": "user", "timestamp": "2026-12-11T14:45:00.000Z",
+              "toolUseResult": ["status": "async_launched", "taskId": id, "taskType": "local_workflow",
+                                "workflowName": "triage", "runId": "wf_abc"]])
+    }
+
+    @Test func workflowRunsCountAsSubagentsUntilTheirNotice() throws {
+        let path = try file([workflow("w1")])
+        var scan = BackgroundTasks.Scan()
+        BackgroundTasks.update(&scan, path: path)
+        #expect(Set(scan.running.keys) == ["w1"])
+        #expect(BackgroundTasks.counts(scan, processStartedAt: launchTime.addingTimeInterval(-60)) == (1, 0))
+        let h = FileHandle(forWritingAtPath: path)!
+        h.seekToEndOfFile()
+        h.write(Data((notice("w1") + "\n").utf8))
+        try h.close()
+        BackgroundTasks.update(&scan, path: path)
+        #expect(scan.running.isEmpty)
+    }
+
     @Test func failedAndStoppedTasksCountAsFinished() throws {
         var scan = BackgroundTasks.Scan()
         BackgroundTasks.update(&scan, path: try file([bash("b1"), agent("a1"), notice("b1", "failed"), notice("a1", "stopped")]))

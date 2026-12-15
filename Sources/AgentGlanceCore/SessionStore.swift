@@ -102,6 +102,12 @@ public final class SessionStore {
                Self.toolEvents.contains(e.name), Self.toolKey(e) != pending {
                 return
             }
+            // A subagent's tool call after the turn ended (a Workflow or async subagent still
+            // running) is not a new turn: leave a finished row alone; the background sweep
+            // marks it as background work from the transcript.
+            if e.agentId != nil, s.state == .done, s.inBackground != true, Self.toolEvents.contains(e.name) {
+                return
+            }
             guard var next = Self.transition(e, current: s) else { return }
             var inBackground: Bool?
             // While subagents run, their own tool calls arrive here too: show how many are

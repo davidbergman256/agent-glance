@@ -44,6 +44,9 @@ public struct HookEvent: Decodable, Sendable {
     public let cwd: String?
     /// The prompt text, on `UserPromptSubmit`.
     public let prompt: String?
+    /// Set when a subagent's own tool call fired the hook (its events carry the parent's
+    /// session id).
+    public let agentId: String?
     /// The agent process that ran the hook (absent from older hook builds).
     public let pid: Int32?
     /// When that process started, filled in by the app on arrival (to tell it from a later
@@ -55,6 +58,7 @@ public struct HookEvent: Decodable, Sendable {
         case name = "hook_event_name", sessionId = "session_id", transcriptPath = "transcript_path"
         case toolName = "tool_name", toolInput = "tool_input"
         case notificationType = "notification_type", message, cwd, prompt
+        case agentId = "agent_id"
     }
 
     public init(from decoder: Decoder) throws {
@@ -71,5 +75,6 @@ public struct HookEvent: Decodable, Sendable {
         message = try p.decodeIfPresent(String.self, forKey: .message)
         cwd = try? p.decodeIfPresent(String.self, forKey: .cwd)
         prompt = try? p.decodeIfPresent(String.self, forKey: .prompt)
+        agentId = (try? p.decodeIfPresent(String.self, forKey: .agentId)).flatMap { $0?.isEmpty == false ? $0 : nil }
     }
 }
