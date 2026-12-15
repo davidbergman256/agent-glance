@@ -11,6 +11,8 @@ struct PanelView: View {
     var onMic: (Session?) -> Void = { _ in }
     var onSize: (CGSize) -> Void = { _ in }
     var onToggleCompact: () -> Void = {}
+    /// "Connect…" in the empty list: the first-run question again.
+    var onConnect: () -> Void = {}
 
     @State private var hovering = false
     /// After folding the list by click, ignore hover until the pointer leaves once.
@@ -24,6 +26,7 @@ struct PanelView: View {
 
     private var expanded: Bool {
         !model.compactView || (hovering && !hoverSuppressed) || model.dictatingKey != nil || dragStartWidth != nil
+            || (model.noticeRevealed && model.notice != nil)
     }
 
     var body: some View {
@@ -77,7 +80,7 @@ struct PanelView: View {
     }
 
     private var pill: some View {
-        CompactPill(sessions: model.store.sessions) {
+        CompactPill(sessions: model.store.sessions, connected: emptyState != .notConnected) {
             onMic(model.store.mostRecentAttention)
         }
     }
@@ -85,12 +88,7 @@ struct PanelView: View {
     private var list: some View {
         VStack(alignment: .leading, spacing: 0) {
             if model.store.sessions.isEmpty {
-                HStack(spacing: 8) {
-                    StatusDot(state: nil)
-                    Text("No active sessions").font(Theme.status).foregroundStyle(Theme.text2)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: Theme.rowHeight)
+                EmptyListView(state: emptyState, onConnect: onConnect)
             }
             ForEach(sections, id: \.source) { section in
                 if model.store.showsSectionHeadings {
@@ -123,8 +121,20 @@ struct PanelView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
             }
-            if !usage.isEmpty {
-                UsageFooter(usage: usage)
+            // With usage limits off the footer is gone entirely (and nothing is fetched).
+            if model.showUsageLimits {
+                if !usage.isEmpty {
+                    UsageFooter(usage: usage, failures: model.usagePoller.failures)
+                }
+                // A provider with nothing to show yet still says why its refresh failed.
+                ForEach(unexplainedFailures, id: \.self) { line in
+                    Text(line)
+                        .font(Theme.status)
+                        .foregroundStyle(Theme.text3)
+                        .lineLimit(2)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 2)
+                }
             }
         }
         .padding(Theme.listPadding)
@@ -167,6 +177,23 @@ struct PanelView: View {
                 model.enabledSources.contains(.codex) ? model.usage[.codex] : nil].compactMap { $0 }
     }
 
+    /// "Claude usage: no login found on this Mac" for a followed provider that has no numbers
+    /// to show but whose last refresh failed.
+    private var unexplainedFailures: [String] {
+        let shown = Set(usage.map(\.source))
+        let claudeOn = model.enabledSources.contains(.claude) || model.enabledSources.contains(.cloud)
+        return [(Source.claude, "Claude", claudeOn), (.codex, "Codex", model.enabledSources.contains(.codex))]
+            .compactMap { source, name, on in
+                guard on, !shown.contains(source), let failure = model.usagePoller.failures[source] else { return nil }
+                return "\(name) usage: \(failure.message)"
+            }
+    }
+
+    private var emptyState: EmptyState {
+        EmptyState.of(enabled: model.enabledSources, consentRecorded: model.consentRecorded,
+                      codexHasEvents: model.codexHasEvents)
+    }
+
     private struct Section { let source: Source; let sessions: [Session] }
 
     private var sections: [Section] {
@@ -202,7 +229,52 @@ struct PanelView: View {
     }
 }
 
-/// The live transcript under a row while dictating.
+/// What the open list shows with no rows: an offer to connect, or where sessions will appear.
+struct EmptyListView: View {
+    let state: EmptyState
+    let onConnect: () -> Void
+
+    var body: some View {
+        switch state {
+        case .notConnected:
+            HStack(spacing: 8) {
+                StatusDot(state: nil)
+                Text("Not connected").font(Theme.status).foregroundStyle(Theme.text2)
+                Spacer(minLength: 8)
+                Text("Connect…")
+                    .font(Theme.status.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 8)
+                    .frame(height: Theme.rowHeight - 8)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .contentShape(Capsule())
+                    .onTapGesture(perform: onConnect)
+                    .accessibilityAddTraits(.isButton)
+                    .help("Choose what Agent Glance connects to")
+            }
+            .padding(.horizontal, 10)
+            .frame(height: Theme.rowHeight)
+        case .waiting(let message, let codexHint):
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    StatusDot(state: nil)
+                    Text(message).font(Theme.status).foregroundStyle(Theme.text2).lineLimit(2)
+                }
+                .frame(minHeight: Theme.rowHeight)
+                if let codexHint {
+                    Text(codexHint)
+                        .font(Theme.status)
+                        .foregroundStyle(Theme.text3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 22)
+                        .padding(.bottom, 6)
+                }
+            }
+            .padding(.horizontal, 10)
+        }
+    }
+}
+
 /// A row plus what opens under it: the dictation line while dictating, or a preview of the
 /// agent's latest words (and, on a red or yellow row, the full question or command) while the
 /// pointer is on the row's status text or on the preview itself.

@@ -9,7 +9,6 @@ final class StatusItemController: NSObject {
     private let model: AppModel
     private weak var app: AppDelegate?
     static let maxDots = 5
-    static let cloudInfoTag = 7701
 
     init(model: AppModel, app: AppDelegate) {
         self.model = model
@@ -52,65 +51,135 @@ final class StatusItemController: NSObject {
         }
     }
 
+    /// Redraws the icon (for example after an update was found).
+    func refresh() { render() }
+
+    /// Takes the item out of the menu bar (uninstalling).
+    func remove() {
+        NSStatusBar.system.removeStatusItem(item)
+    }
+
     // MARK: - Menu
 
+    /// The menu is rebuilt each time it opens (`menuNeedsUpdate`), so every title, state and
+    /// health line is current.
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
-        let show = NSMenuItem(title: "Show panel", action: #selector(togglePanel), keyEquivalent: "a")
-        show.keyEquivalentModifierMask = [.command, .option]
-        menu.addItem(show)
-        let next = NSMenuItem(title: "Jump to next waiting session", action: #selector(jumpToNext), keyEquivalent: "n")
-        next.keyEquivalentModifierMask = [.command, .option]
-        menu.addItem(next)
-        menu.addItem(NSMenuItem(title: "Compact view", action: #selector(toggleCompact), keyEquivalent: ""))
-        menu.addItem(.separator())
-        let header = NSMenuItem(title: "Sources", action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
-        for source in Source.allCases {
-            let entry = NSMenuItem(title: Theme.sourceName(source), action: #selector(toggleSource(_:)), keyEquivalent: "")
-            entry.representedObject = source.rawValue
-            menu.addItem(entry)
-        }
-        let cloudInfo = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        cloudInfo.isEnabled = false
-        cloudInfo.tag = Self.cloudInfoTag
-        menu.addItem(cloudInfo)
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Launch at login", action: #selector(toggleLaunchAtLogin), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        for entry in menu.items where entry.action != #selector(NSApplication.terminate(_:)) { entry.target = self }
+        menu.autoenablesItems = false
+        populate(menu)
         return menu
     }
 
+    @discardableResult
+    private func add(_ menu: NSMenu, _ title: String, _ action: Selector?, key: String = "", on: Bool? = nil) -> NSMenuItem {
+        let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        entry.target = self
+        entry.isEnabled = action != nil
+        if !key.isEmpty { entry.keyEquivalentModifierMask = [.command, .option] }
+        if let on { entry.state = on ? .on : .off }
+        menu.addItem(entry)
+        return entry
+    }
+
+    private func populate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        if let release = app?.updates.available {
+            add(menu, UpdateCheckResult.menuTitle(release), #selector(openUpdate))
+            menu.addItem(.separator())
+        }
+        // The keys are shown only while the shortcuts are registered.
+        let keys = AppSettings.keyboardShortcuts
+        add(menu, app?.panelVisible == true ? "Hide panel" : "Show panel", #selector(togglePanel), key: keys ? "a" : "")
+        add(menu, "Jump to next waiting session", #selector(jumpToNext), key: keys ? "n" : "")
+        add(menu, "Compact view", #selector(toggleCompact), on: AppSettings.compactView)
+        menu.addItem(.separator())
+
+        menu.addItem(.sectionHeader(title: "Sources"))
+        for source in Source.allCases {
+            let enabled = model.enabledSources.contains(source)
+            let entry = add(menu, Theme.sourceName(source), #selector(clickSource(_:)), on: enabled)
+            entry.representedObject = source.rawValue
+            entry.subtitle = SourceHealth.subtitle(
+                source: source, enabled: enabled, hooksCurrent: enabled ? app?.hooksCurrent(source) ?? true : true,
+                lastEventAt: model.lastEventAt[source], cloudProblem: model.cloudProblem)
+        }
+        add(menu, "Show usage limits", #selector(toggleUsageLimits), on: model.showUsageLimits)
+        menu.addItem(.separator())
+
+        menu.addItem(.sectionHeader(title: "Permissions"))
+        if Permissions.accessibilityAllowed {
+            add(menu, "Accessibility: allowed", nil)
+        } else {
+            add(menu, "Accessibility: not allowed — Open Settings…", #selector(openAccessibilitySettings))
+        }
+        switch Permissions.microphone {
+        case .authorized: add(menu, "Microphone: allowed", nil)
+        case .notDetermined: add(menu, "Microphone: asked when you first dictate", nil)
+        default: add(menu, "Microphone: not allowed — Open Settings…", #selector(openMicrophoneSettings))
+        }
+        menu.addItem(.separator())
+
+        add(menu, "Launch at login", #selector(toggleLaunchAtLogin), on: app?.launchesAtLogin == true)
+        add(menu, "Keyboard shortcuts", #selector(toggleShortcuts), on: keys)
+        add(menu, "Check for updates automatically", #selector(toggleAutomaticUpdates), on: AppSettings.checkForUpdates)
+        menu.addItem(.separator())
+
+        add(menu, "About Agent Glance", #selector(about))
+        add(menu, "Check for Updates…", #selector(checkForUpdates))
+        add(menu, "Copy Debug Info", #selector(copyDebugInfo))
+        add(menu, "Report an Issue…", #selector(reportIssue))
+        menu.addItem(.separator())
+
+        add(menu, "Uninstall Agent Glance…", #selector(uninstall))
+        let quit = NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quit)
+    }
+
+    @objc private func openUpdate() {
+        if let release = app?.updates.available { NSWorkspace.shared.open(release.page) }
+    }
     @objc private func togglePanel() { app?.togglePanel() }
     @objc private func jumpToNext() { app?.jumpToNextWaiting() }
     @objc private func toggleCompact() { app?.setCompact(!AppSettings.compactView) }
     @objc private func toggleLaunchAtLogin() { app?.toggleLaunchAtLogin() }
-    @objc private func toggleSource(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let source = Source(rawValue: raw) else { return }
-        app?.setSource(source, enabled: !model.enabledSources.contains(source))
+    @objc private func toggleShortcuts() { app?.setKeyboardShortcuts(!AppSettings.keyboardShortcuts) }
+    @objc private func toggleUsageLimits() { model.setUsageLimits(!model.showUsageLimits) }
+    @objc private func toggleAutomaticUpdates() {
+        AppSettings.checkForUpdates.toggle()
+        app?.updates.scheduleAutomatic()
+    }
+    @objc private func openAccessibilitySettings() { NSWorkspace.shared.open(Permissions.accessibilitySettings) }
+    @objc private func openMicrophoneSettings() { NSWorkspace.shared.open(Permissions.microphoneSettings) }
+    @objc private func about() { app?.showAbout() }
+    @objc private func copyDebugInfo() { app?.copyDebugInfo() }
+    @objc private func reportIssue() { app?.reportIssue() }
+    @objc private func uninstall() { app?.uninstall() }
+    @objc private func checkForUpdates() {
+        guard let app else { return }
+        Task {
+            let result = await app.updates.check()
+            app.announce(result.notice)
+            render()
+        }
+    }
+
+    /// A source that is on but whose hooks aren't what this version installs is repaired;
+    /// otherwise the click turns the source on or off.
+    @objc private func clickSource(_ sender: NSMenuItem) {
+        guard let app, let raw = sender.representedObject as? String, let source = Source(rawValue: raw) else { return }
+        let enabled = model.enabledSources.contains(source)
+        if enabled, app.hooksCurrent(source) == false {
+            app.setSource(source, enabled: true)
+            if app.hooksCurrent(source) == true { app.announce("Repaired the \(Theme.sourceName(source)) hooks.") }
+            return
+        }
+        app.setSource(source, enabled: !enabled)
     }
 }
 
 extension StatusItemController: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if let info = menu.item(withTag: StatusItemController.cloudInfoTag) {
-            let problem = model.enabledSources.contains(.cloud) ? model.cloudProblem : nil
-            info.title = problem.map { "   \($0)" } ?? ""
-            info.isHidden = problem == nil
-        }
-        for entry in menu.items {
-            switch entry.action {
-            case #selector(togglePanel): entry.title = app?.panelVisible == true ? "Hide panel" : "Show panel"
-            case #selector(toggleCompact): entry.state = AppSettings.compactView ? .on : .off
-            case #selector(toggleLaunchAtLogin): entry.state = app?.launchesAtLogin == true ? .on : .off
-            case #selector(toggleSource(_:)):
-                let source = (entry.representedObject as? String).flatMap(Source.init(rawValue:))
-                entry.state = source.map { model.enabledSources.contains($0) } == true ? .on : .off
-            default: break
-            }
-        }
+        populate(menu)
     }
 }

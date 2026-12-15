@@ -3,15 +3,24 @@ import Foundation
 
 /// Calls `onChange` (on the main queue) with the changed paths within ~0.1 s of any file
 /// changing under `paths`.
-/// Uses FSEvents, so it costs nothing while nothing changes.
+/// Uses FSEvents, so it costs nothing while nothing changes. Only paths that exist when it is
+/// created are watched (`watchedPaths`); the owner recreates it when a missing one appears.
 @MainActor
 final class FileWatch {
     private var stream: FSEventStreamRef?
     private let onChange: @MainActor ([String]) -> Void
+    /// The paths actually watched: those of `paths` that existed at creation.
+    let watchedPaths: [String]
+
+    /// Those of `paths` that exist now.
+    static func existing(_ paths: [String]) -> [String] {
+        paths.filter { FileManager.default.fileExists(atPath: $0) }
+    }
 
     init(paths: [String], latency: TimeInterval = 0.1, onChange: @escaping @MainActor ([String]) -> Void) {
         self.onChange = onChange
-        let existing = paths.filter { FileManager.default.fileExists(atPath: $0) }
+        let existing = Self.existing(paths)
+        watchedPaths = existing
         guard !existing.isEmpty else { return }
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                            retain: nil, release: nil, copyDescription: nil)
