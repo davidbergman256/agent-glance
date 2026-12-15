@@ -1,0 +1,57 @@
+# Builds and tests every push and pull request on the macOS the app targets.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      # The image carries several Xcodes; use the newest Xcode 26 release (betas only when
+      # nothing else is there), so the build matches the SDK the app targets.
+      - name: Select Xcode 26
+        run: |
+          XCODE="$(ls -d /Applications/Xcode_26*.app | grep -iv beta | sort -V | tail -n 1)"
+          if [ -z "$XCODE" ]; then XCODE="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"; fi
+          if [ -z "$XCODE" ]; then echo "::error::No Xcode 26 on this runner"; ls -d /Applications/Xcode*.app; exit 1; fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          echo "Selected $XCODE"
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+
+      - name: Test
+        run: scripts/test.sh
+
+      # Universal and ad hoc signed (the runner has no identity): checks that both
+      # architectures build and that the bundle and its signature come out valid.
+      - name: Bundle
+        run: UNIVERSAL=1 scripts/bundle.sh
+
+      - name: Check the bundle
+        run: |
+          APP="build/Agent Glance.app"
+          lipo -info "$APP/Contents/MacOS/AgentGlance" "$APP/Contents/MacOS/agent-glance-hook"
+          codesign --verify --strict --deep -vv "$APP"
+          codesign -dvv "$APP/Contents/MacOS/agent-glance-hook"
+          codesign -dvv --entitlements - "$APP"
+          plutil -p "$APP/Contents/Info.plist"

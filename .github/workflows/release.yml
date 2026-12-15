@@ -1,0 +1,110 @@
+# On a version tag (v1.2.3), builds the release with scripts/release.sh, signed with the
+# Developer ID from the repository secrets and notarized when notary secrets are set, and
+# uploads the zip and its checksum to a draft GitHub release for a person to review and publish.
+#
+# Secrets:
+#   MACOS_CERT_P12_BASE64   required: the "Developer ID Application" certificate and its private
+#                           key, exported as .p12 and base64-encoded (base64 -i cert.p12)
+#   MACOS_CERT_PASSWORD     required: the .p12's password
+#   NOTARY_KEY_P8_BASE64    optional: an App Store Connect API key (.p8), base64-encoded
+#   NOTARY_KEY_ID           optional: that key's ID
+#   NOTARY_ISSUER_ID        optional: its issuer ID
+# Without the three notary secrets the release is signed but not notarized.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the build number counts commits
+
+      - name: Select Xcode 26
+        run: |
+          XCODE="$(ls -d /Applications/Xcode_26*.app | grep -iv beta | sort -V | tail -n 1)"
+          if [ -z "$XCODE" ]; then XCODE="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"; fi
+          if [ -z "$XCODE" ]; then echo "::error::No Xcode 26 on this runner"; ls -d /Applications/Xcode*.app; exit 1; fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          echo "Selected $XCODE"
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      # A temporary keychain holds the certificate for this job only, and is deleted at the end.
+      - name: Import the signing certificate
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_CERT_P12_BASE64" ] || [ -z "$MACOS_CERT_PASSWORD" ]; then
+            echo "::error::Signing secrets are missing. Add MACOS_CERT_P12_BASE64 (a base64-encoded Developer ID Application .p12) and MACOS_CERT_PASSWORD in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 24)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          # Put it on the search list so codesign finds the identity.
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/^ *[0-9][0-9]*) \([0-9A-F]\{40\}\) "Developer ID Application: .*"$/\1/p' | head -n 1)"
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::The certificate in MACOS_CERT_P12_BASE64 has no valid Developer ID Application identity (with its private key)."
+            security find-identity -v -p codesigning "$KEYCHAIN"
+            exit 1
+          fi
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "SIGNING_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+
+      - name: Set up notarization
+        env:
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          if [ -n "$NOTARY_KEY_P8_BASE64" ] && [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER_ID" ]; then
+            KEY="$RUNNER_TEMP/AuthKey_$NOTARY_KEY_ID.p8"
+            printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$KEY"
+            chmod 600 "$KEY"
+            {
+              echo "NOTARY_KEY=$KEY"
+              echo "NOTARY_KEY_ID=$NOTARY_KEY_ID"
+              echo "NOTARY_ISSUER=$NOTARY_ISSUER_ID"
+            } >> "$GITHUB_ENV"
+          elif [ -n "$NOTARY_KEY_P8_BASE64$NOTARY_KEY_ID$NOTARY_ISSUER_ID" ]; then
+            echo "::error::Notarization needs all three of NOTARY_KEY_P8_BASE64, NOTARY_KEY_ID and NOTARY_ISSUER_ID."
+            exit 1
+          else
+            echo "::warning::No notary secrets: the release will be signed but not notarized, so Gatekeeper will ask users to approve it in System Settings."
+          fi
+
+      - name: Build, notarize and upload to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh "${GITHUB_REF_NAME#v}" --publish
+
+      - name: Clean up
+        if: always()
+        run: |
+          if [ -n "${SIGNING_KEYCHAIN:-}" ]; then security delete-keychain "$SIGNING_KEYCHAIN" || true; fi
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 "$RUNNER_TEMP/cert.p12"
