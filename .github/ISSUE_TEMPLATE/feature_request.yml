@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest something Agent Glance could do.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would it solve?
+      description: Describe what you're trying to do and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered
+  - type: dropdown
+    id: tools
+    attributes:
+      label: Which tools does it involve?
+      multiple: true
+      options:
+        - Claude app
+        - Claude Code CLI
+        - Claude Code cloud sessions
+        - Codex app
+        - Codex CLI
+        - Agent Glance itself
