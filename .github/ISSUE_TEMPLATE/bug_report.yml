@@ -1,0 +1,67 @@
+name: Bug report
+description: Something in Agent Glance doesn't work as described.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For a security problem, please don't use this form: use the repository's Security tab → Report a vulnerability.
+
+        Please check the Troubleshooting section of the README first.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What did you see, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of steps that shows the problem.
+      placeholder: |
+        1. Start a session in …
+        2. …
+        3. The row shows …
+    validations:
+      required: true
+  - type: textarea
+    id: debug-info
+    attributes:
+      label: Debug info
+      description: In the Agent Glance menu, choose **Copy Debug Info** and paste it here. It contains versions, settings and permission states, never logins, session titles, folders or prompts.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "26.1 (Apple Silicon)"
+    validations:
+      required: true
+  - type: input
+    id: agent-glance
+    attributes:
+      label: Agent Glance version
+      description: Menu → About Agent Glance.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: claude
+    attributes:
+      label: Claude app and Claude Code versions
+      description: Which ones you use, if the problem involves Claude. For the CLI, `claude --version`.
+      placeholder: "Claude app 1.2.3, claude CLI 2.0.0"
+  - type: input
+    id: codex
+    attributes:
+      label: Codex version
+      description: If the problem involves Codex (app or CLI).
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots, the exact notice text, or whether it started after an update. Please remove anything private before posting.
