@@ -37,12 +37,14 @@ public struct ProviderUsage: Sendable, Equatable, Codable {
 }
 
 public enum UsageLimits {
-    /// Reads the cached usage written by `save`; empty when missing or unreadable.
+    /// Reads the cached usage written by `save`; empty when missing or unreadable. Providers
+    /// are read one by one, so one entry that can't be read (say, a source from a newer build)
+    /// doesn't take the others with it.
     public static func loadCache(from url: URL) -> [ProviderUsage] {
         guard let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
-        return (try? decoder.decode([ProviderUsage].self, from: data)) ?? []
+        return ((try? decoder.decode([Lenient<ProviderUsage>].self, from: data)) ?? []).compactMap(\.value)
     }
 
     public static func saveCache(_ usage: [ProviderUsage], to url: URL) {
@@ -50,6 +52,26 @@ public enum UsageLimits {
         encoder.dateEncodingStrategy = .secondsSince1970
         guard let data = try? encoder.encode(usage) else { return }
         try? data.write(to: url, options: .atomic)
+    }
+
+    /// The fastest either provider is asked: Claude's endpoint is rate limited per account
+    /// (Claude Code reads it too), so once a minute at most.
+    public static let minInterval: TimeInterval = 60
+    /// After a client error that asking again won't fix (a 404 because the endpoint moved, a
+    /// 400 because it wants something new), ask only every half hour instead of every minute.
+    public static let clientErrorBackoff: TimeInterval = 1800
+
+    /// How long to wait before asking a provider again after it answered `status` (0: no
+    /// answer at all, such as offline). `rateLimitedInARow` counts 429s including this one.
+    /// A refused login (401/403) is tried again at the normal pace: the tool that owns the
+    /// login renews it on its own, and the next poll reads the new one.
+    public static func nextAttemptDelay(status: Int, rateLimitedInARow: Int = 1, retryAfter: TimeInterval? = nil) -> TimeInterval {
+        switch status {
+        case 429: backoff(failures: rateLimitedInARow, retryAfter: retryAfter)
+        case 401, 403: minInterval
+        case 400..<500: max(clientErrorBackoff, retryAfter ?? 0)
+        default: minInterval
+        }
     }
 
     /// How long to wait before asking Claude again after `failures` rate-limited (429)
@@ -172,5 +194,86 @@ public enum UsageLimits {
         if minutes < 60 { return "\(minutes)m" }
         let (h, m) = (minutes / 60, minutes % 60)
         return m == 0 ? "\(h)h" : "\(h)h \(m)m"
+    }
+}
+
+/// Why a provider's usage couldn't be refreshed the last time it was asked. Shown in the
+/// meters' hover text; it never carries a token or a response body.
+public enum UsageFailure: Sendable, Equatable {
+    /// No login for the provider was found on this Mac.
+    case noLogin
+    /// The keychain wouldn't hand out the claude CLI's login (denied, locked, or the prompt
+    /// was cancelled), and nothing else was found. The keychain isn't asked again until the
+    /// user retries, so a dialog doesn't come back every minute.
+    case keychainUnavailable
+    /// The server answered with this HTTP status.
+    case http(Int)
+    /// A 200 whose body isn't the shape this version knows.
+    case unrecognizedResponse
+    /// No answer at all (offline, timed out, a refused redirect).
+    case offline
+
+    /// The failure for an HTTP answer that wasn't usable data.
+    public init(status: Int) {
+        self = status == 0 ? .offline : status == 200 ? .unrecognizedResponse : .http(status)
+    }
+
+    public var message: String {
+        switch self {
+        case .noLogin: "no login found on this Mac"
+        case .keychainUnavailable: "the keychain didn't allow reading the Claude login"
+        case .http(let code) where code == 401 || code == 403: "login refused (HTTP \(code))"
+        case .http(429): "rate limited (HTTP 429), retrying later"
+        case .http(let code): "HTTP \(code)"
+        case .unrecognizedResponse: "unrecognized response"
+        case .offline: "no connection"
+        }
+    }
+
+    /// The line added to a meter's hover text.
+    public var hoverText: String { "Last refresh failed: \(message)" }
+}
+
+/// What `security find-generic-password` said. Exit status 44 is `errSecItemNotFound` (no
+/// such login: normal, ask again next time); any other failure means the keychain refused,
+/// is locked, or the user cancelled its prompt, and asking again would only bring the prompt back.
+public enum KeychainAnswer: Sendable, Equatable {
+    case found
+    case notFound
+    case failed
+
+    public static let notFoundStatus: Int32 = 44
+
+    /// `exitStatus` nil: `security` couldn't be run, or didn't finish in time (a prompt left
+    /// unanswered), which counts as a failure.
+    public init(exitStatus: Int32?) {
+        switch exitStatus {
+        case 0: self = .found
+        case Self.notFoundStatus: self = .notFound
+        default: self = .failed
+        }
+    }
+}
+
+/// Stops reading the keychain after it failed once, until the user asks to retry.
+public struct KeychainBackoff: Sendable, Equatable {
+    public private(set) var paused = false
+    public init() {}
+
+    public mutating func record(_ answer: KeychainAnswer) {
+        if answer == .failed { paused = true }
+    }
+
+    public mutating func reset() { paused = false }
+}
+
+/// Requests that carry a login (an `Authorization` bearer token) follow a redirect only to the
+/// same host over https, so a redirect can never hand the token to another server.
+public enum RedirectPolicy {
+    public static func allows(from original: URL?, to target: URL?, carriesToken: Bool) -> Bool {
+        guard carriesToken else { return true }
+        guard let from = original?.host()?.lowercased(), let to = target?.host()?.lowercased(),
+              target?.scheme?.lowercased() == "https" else { return false }
+        return from == to
     }
 }

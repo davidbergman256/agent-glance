@@ -31,11 +31,6 @@ public enum Persistence {
         }
     }
 
-    private struct Lenient<T: Decodable>: Decodable {
-        let value: T?
-        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
-    }
-
     /// When this Mac last booted, in seconds since 1970.
     public static func bootTime() -> Double {
         var tv = timeval()
@@ -67,4 +62,12 @@ public enum Persistence {
         }
         return abs(snapshot.bootTime - bootTime) < 2 ? snapshot : nil
     }
+}
+
+/// Decodes one element of a list on its own: an element that can't be read (from a newer or
+/// older build, or damaged) becomes nil instead of failing the whole list. Shared by the saved
+/// rows and the usage cache.
+struct Lenient<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
 }

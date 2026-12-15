@@ -85,16 +85,19 @@ struct BackgroundTasksTests {
     }
 
     @Test func forkedSessionUsesItsOwnId() {
-        let args = Data("claude\0--resume=d4552e54-6ee0-4fa5-b9e1-2f2e43663767\0--fork-session\0--session-id=8ac6bba5-808e-4d31-8deb-7622fa148153\0".utf8)
-        #expect(SessionProcesses.sessionId(inArguments: args) == "8ac6bba5-808e-4d31-8deb-7622fa148153")
+        let args = ProcessArguments(executablePath: "/x/claude", arguments: [
+            "claude", "--resume=d4552e54-6ee0-4fa5-b9e1-2f2e43663767", "--fork-session",
+            "--session-id=8ac6bba5-808e-4d31-8deb-7622fa148153"], environment: [])
+        #expect(SessionProcesses.sessionId(in: args) == "8ac6bba5-808e-4d31-8deb-7622fa148153")
     }
 
     @Test func appStartedProcessIsFoundThroughItsHostSession() throws {
         // A process the Claude app started ahead of time: no id in its arguments, the app's
         // session id in its environment.
-        let args = Data("claude\0--await-claim\0HOME=/x\0CLAUDE_CODE_HOST_SESSION_ID=local_19c6d36e-a3c3-4f2c-8d9d-38f0bc0073f7\0USER=y\0".utf8)
-        #expect(SessionProcesses.sessionId(inArguments: args) == nil)
-        #expect(SessionProcesses.hostSessionId(inArguments: args) == "local_19c6d36e-a3c3-4f2c-8d9d-38f0bc0073f7")
+        let args = ProcessArguments(executablePath: "/x/claude", arguments: ["claude", "--await-claim"],
+                                    environment: ["HOME=/x", "CLAUDE_CODE_HOST_SESSION_ID=local_19c6d36e-a3c3-4f2c-8d9d-38f0bc0073f7", "USER=y"])
+        #expect(SessionProcesses.sessionId(in: args) == nil)
+        #expect(SessionProcesses.hostSessionId(in: args) == "local_19c6d36e-a3c3-4f2c-8d9d-38f0bc0073f7")
 
         let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rec-\(UUID().uuidString)")
         let dir = root.appendingPathComponent("org/account")
@@ -115,12 +118,12 @@ struct BackgroundTasksTests {
     }
 
     @Test func sessionIdFromArguments() {
-        func args(_ a: [String]) -> Data { Data(a.joined(separator: "\0").utf8) }
-        #expect(SessionProcesses.sessionId(inArguments: args(["claude", "--resume=4D2676A3-D2EF-4FB1-9ACE-51C86BE6C14B"]))
+        func args(_ a: [String]) -> ProcessArguments { ProcessArguments(executablePath: "/x", arguments: a, environment: []) }
+        #expect(SessionProcesses.sessionId(in: args(["claude", "--resume=4D2676A3-D2EF-4FB1-9ACE-51C86BE6C14B"]))
                 == "4d2676a3-d2ef-4fb1-9ace-51c86be6c14b")
-        #expect(SessionProcesses.sessionId(inArguments: args(["claude", "--session-id", "565b2962-feb9-4922-9a0b-faf4223f072d"]))
+        #expect(SessionProcesses.sessionId(in: args(["claude", "--session-id", "565b2962-feb9-4922-9a0b-faf4223f072d"]))
                 == "565b2962-feb9-4922-9a0b-faf4223f072d")
-        #expect(SessionProcesses.sessionId(inArguments: args(["zsh", "-c", "--resume=not-a-uuid"])) == nil)
+        #expect(SessionProcesses.sessionId(in: args(["zsh", "-c", "--resume=not-a-uuid"])) == nil)
     }
 }
 
