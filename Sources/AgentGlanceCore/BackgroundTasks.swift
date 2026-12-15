@@ -129,10 +129,12 @@ public enum BackgroundTasks {
 /// strings, then the environment (`NAME=value` strings, ending at an empty one). Parsing the
 /// layout, rather than searching the raw bytes, keeps an argument that happens to contain
 /// `NAME=` from being read as an environment variable, and the other way round: a login
-/// token is only ever taken from the environment.
+/// token is only ever taken from the environment. Only the environment variables a caller
+/// names are kept; the rest (other logins among them) are dropped while parsing.
 public struct ProcessArguments: Sendable, Equatable {
     public var executablePath: String
     public var arguments: [String]
+    /// The kept `NAME=value` entries, in the order the process has them.
     public var environment: [String]
 
     public init(executablePath: String, arguments: [String], environment: [String]) {
@@ -142,8 +144,9 @@ public struct ProcessArguments: Sendable, Equatable {
     }
 
     /// Nil when the buffer is too short for its own `argc` or ends inside the arguments (the
-    /// kernel truncates nothing, so that means it isn't a `KERN_PROCARGS2` buffer).
-    public init?(procargs2 data: Data) {
+    /// kernel truncates nothing, so that means it isn't a `KERN_PROCARGS2` buffer). Keeps only
+    /// the environment variables in `keepingEnvironment` (none by default).
+    public init?(procargs2 data: Data, keepingEnvironment names: Set<String> = []) {
         let bytes = [UInt8](data)
         let header = MemoryLayout<Int32>.size
         guard bytes.count >= header else { return nil }
@@ -165,8 +168,17 @@ public struct ProcessArguments: Sendable, Equatable {
             arguments.append(string())
         }
         self.arguments = arguments
+        let wanted = names.map { Array(($0 + "=").utf8) }
         var environment: [String] = []
-        while i < bytes.count, bytes[i] != 0 { environment.append(string()) }
+        while i < bytes.count, bytes[i] != 0 {
+            // Matched on the bytes, so an entry that isn't kept never becomes a string.
+            let end = bytes[i...].firstIndex(of: 0) ?? bytes.count
+            let entry = bytes[i..<end]
+            if wanted.contains(where: { entry.starts(with: $0) }) {
+                environment.append(String(decoding: entry, as: UTF8.self))
+            }
+            i = min(end + 1, bytes.count)
+        }
         self.environment = environment
     }
 
@@ -186,9 +198,10 @@ public struct ProcessArguments: Sendable, Equatable {
 /// environment), which the app's session record maps to the session id.
 public enum SessionProcesses {
     /// Every process named `processName` with its parsed argument area (`KERN_PROCARGS2`)
-    /// and start time. Reads the process table directly (no `ps`); only matching processes
-    /// have their arguments read.
-    static func processes(named processName: String) -> [(args: ProcessArguments, start: Date)] {
+    /// and start time, keeping only the environment variables in `keepingEnvironment`. Reads
+    /// the process table directly (no `ps`); only matching processes have their arguments read.
+    static func processes(named processName: String,
+                          keepingEnvironment names: Set<String>) -> [(args: ProcessArguments, start: Date)] {
         let count = proc_listallpids(nil, 0)
         guard count > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(count) + 64)
@@ -200,7 +213,7 @@ public enum SessionProcesses {
         for pid in pids.prefix(Int(n)) where pid > 0 {
             let length = Int(proc_name(pid, &name, UInt32(name.count)))
             guard length == wanted.count, name.prefix(length).elementsEqual(wanted),
-                  let args = arguments(pid) else { continue }
+                  let args = arguments(pid, keepingEnvironment: names) else { continue }
             guard let start = startTime(pid: pid) else { continue }
             out.append((args, start))
         }
@@ -217,7 +230,7 @@ public enum SessionProcesses {
     /// Session id (and Claude app session id) → when its newest process started.
     public static func startTimes(processName: String = "claude") -> [String: Date] {
         var out: [String: Date] = [:]
-        for p in processes(named: processName) {
+        for p in processes(named: processName, keepingEnvironment: [hostSessionVariable]) {
             for id in [sessionId(in: p.args), hostSessionId(in: p.args)].compactMap({ $0 }) {
                 out[id] = max(out[id] ?? .distantPast, p.start)
             }
@@ -237,14 +250,15 @@ public enum SessionProcesses {
         return out
     }
 
-    /// A process's argument area (`KERN_PROCARGS2`), parsed.
-    static func arguments(_ pid: pid_t) -> ProcessArguments? {
+    /// A process's argument area (`KERN_PROCARGS2`), parsed, keeping only the environment
+    /// variables in `keepingEnvironment`.
+    static func arguments(_ pid: pid_t, keepingEnvironment names: Set<String> = []) -> ProcessArguments? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return nil }
         var buf = Data(count: size)
         let ok = buf.withUnsafeMutableBytes { sysctl(&mib, 3, $0.baseAddress, &size, nil, 0) } == 0
-        return ok ? ProcessArguments(procargs2: buf.prefix(size)) : nil
+        return ok ? ProcessArguments(procargs2: buf.prefix(size), keepingEnvironment: names) : nil
     }
 
     /// `--session-id` first: a forked session's process has `--resume=<parent> --fork-session
@@ -257,14 +271,17 @@ public enum SessionProcesses {
     /// user's consent.
     public static func environmentValues(_ name: String, processName: String = "claude") -> [String] {
         var seen = Set<String>()
-        return processes(named: processName).sorted { $0.start > $1.start }
+        return processes(named: processName, keepingEnvironment: [name]).sorted { $0.start > $1.start }
             .compactMap { $0.args.environmentValue(name) }
             .filter { seen.insert($0).inserted }
     }
 
-    /// The Claude app's id for the session a process serves (`local_<uuid>`), from its environment.
+    static let hostSessionVariable = "CLAUDE_CODE_HOST_SESSION_ID"
+
+    /// The Claude app's id for the session a process serves (`local_<uuid>`), from its
+    /// environment (parsed keeping `hostSessionVariable`).
     public static func hostSessionId(in args: ProcessArguments) -> String? {
-        guard let id = args.environmentValue("CLAUDE_CODE_HOST_SESSION_ID"),
+        guard let id = args.environmentValue(hostSessionVariable),
               id.hasPrefix("local_"), id.count < 100 else { return nil }
         return id
     }

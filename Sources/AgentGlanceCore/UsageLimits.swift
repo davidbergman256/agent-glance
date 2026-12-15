@@ -235,36 +235,64 @@ public enum UsageFailure: Sendable, Equatable {
 }
 
 /// What `security find-generic-password` said. Exit status 44 is `errSecItemNotFound` (no
-/// such login: normal, ask again next time); any other failure means the keychain refused,
-/// is locked, or the user cancelled its prompt, and asking again would only bring the prompt back.
+/// such login: normal, ask again next time). 128 (`errSecUserCanceled`) and 51
+/// (`errSecAuthFailed`) mean the user cancelled or denied the keychain prompt, and asking again
+/// would only bring the prompt back. Anything else (the keychain locked after wake, a slow
+/// system) may pass on its own.
 public enum KeychainAnswer: Sendable, Equatable {
     case found
     case notFound
+    /// The user cancelled or denied the prompt.
+    case refused
+    /// Any other failure, which may be temporary.
     case failed
 
     public static let notFoundStatus: Int32 = 44
+    public static let userCanceledStatus: Int32 = 128
+    public static let authFailedStatus: Int32 = 51
 
-    /// `exitStatus` nil: `security` couldn't be run, or didn't finish in time (a prompt left
-    /// unanswered), which counts as a failure.
+    /// `exitStatus` nil: `security` couldn't be run, or didn't finish in time, which counts as
+    /// a temporary failure.
     public init(exitStatus: Int32?) {
         switch exitStatus {
         case 0: self = .found
         case Self.notFoundStatus: self = .notFound
+        case Self.userCanceledStatus, Self.authFailedStatus: self = .refused
         default: self = .failed
         }
     }
 }
 
-/// Stops reading the keychain after it failed once, until the user asks to retry.
+/// Stops reading the keychain after the user cancelled or denied its prompt, until the user
+/// asks to retry. Any other failure pauses reads for `temporaryPause` only, so the login is
+/// tried again on its own.
 public struct KeychainBackoff: Sendable, Equatable {
-    public private(set) var paused = false
+    public static let temporaryPause: TimeInterval = 20 * 60
+
+    public private(set) var refused = false
+    public private(set) var pausedUntil: Date?
     public init() {}
 
-    public mutating func record(_ answer: KeychainAnswer) {
-        if answer == .failed { paused = true }
+    public func isPaused(at now: Date) -> Bool {
+        if refused { return true }
+        guard let pausedUntil else { return false }
+        return now < pausedUntil
     }
 
-    public mutating func reset() { paused = false }
+    public var paused: Bool { isPaused(at: Date()) }
+
+    public mutating func record(_ answer: KeychainAnswer, at now: Date = Date()) {
+        switch answer {
+        case .found, .notFound: pausedUntil = nil
+        case .refused: refused = true
+        case .failed: pausedUntil = now.addingTimeInterval(Self.temporaryPause)
+        }
+    }
+
+    public mutating func reset() {
+        refused = false
+        pausedUntil = nil
+    }
 }
 
 /// Requests that carry a login (an `Authorization` bearer token) follow a redirect only to the

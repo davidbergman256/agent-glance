@@ -63,7 +63,10 @@ public enum UpdateCheckResult: Equatable, Sendable {
     case failed(String)
 
     public static func compare(current: AppVersion, latest: GitHubRelease) -> UpdateCheckResult {
-        latest.version > current ? .available(latest) : .upToDate(current: current)
+        // A pre-release is older than the release of the same number (`1.2.3-beta.1` < `1.2.3`).
+        let newer = latest.version > current
+            || (latest.version == current && current.isPrerelease && !latest.version.isPrerelease)
+        return newer ? .available(latest) : .upToDate(current: current)
     }
 
     /// The panel notice after a check the user asked for.

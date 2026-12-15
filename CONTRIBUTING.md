@@ -20,7 +20,7 @@ UNIVERSAL=1 scripts/bundle.sh            # arm64 + x86_64
 
 Use `scripts/test.sh` rather than bare `swift test`: with the Command Line Tools, Swift Testing lives outside the default search paths and the script adds them. It also builds the hook binary first, since some tests run it.
 
-The build must stay free of warnings. CI runs the tests and a universal bundle on every push and pull request.
+The build must stay free of warnings. CI runs the tests and a universal bundle on pushes to `main` and on every pull request.
 
 **Signing for local builds.** `bundle.sh` signs with `$SIGN_IDENTITY`, else the first "Developer ID Application" identity, else a certificate named "Agent Glance Dev", else ad hoc. macOS ties the Accessibility and Microphone grants to the signature, and an ad hoc signature changes on every build, so you'd have to grant them again after each rebuild. A self-signed code-signing certificate named "Agent Glance Dev" (Keychain Access → Certificate Assistant → Create a Certificate) avoids that.
 
@@ -56,8 +56,9 @@ If your change depends on one of these, or you find that one has changed, update
 Maintainers only.
 
 1. Move the `Unreleased` entries in CHANGELOG.md under the new version and date.
-2. Tag and push: `git tag v1.2.3 && git push origin v1.2.3`.
-3. The release workflow (`.github/workflows/release.yml`) imports the signing certificate, runs `scripts/release.sh 1.2.3 --publish` and leaves a **draft** release with `AgentGlance-1.2.3.zip` and its `.sha256`. Check it, edit the notes, and publish it.
+2. Set `CFBundleShortVersionString` in `Resources/Info.plist` to the new version and commit. Release builds take their version from the tag, but a build without tags (the "Source code" zip, a shallow clone) falls back to the plist value, and a stale one there makes the app report an update forever.
+3. Tag and push: `git tag v1.2.3 && git push origin v1.2.3`.
+4. The release workflow (`.github/workflows/release.yml`) imports the signing certificate, runs `scripts/release.sh 1.2.3 --publish` and leaves a **draft** release with `AgentGlance-1.2.3.zip` and its `.sha256`. Check it, edit the notes, and publish it.
 
 The workflow needs these repository secrets:
 

@@ -100,6 +100,8 @@ actor UsageClient {
     /// The login that worked last (the keychain and process table are read only when it stops).
     private var claudeToken: String?
     private let session = TokenRedirectGuard.session()
+    /// Bumped by `forget()`, so a request that was in flight when it ran doesn't keep its login.
+    private var generation = 0
 
     /// Each provider is asked at most once a minute, less often after 429s or client errors
     /// (`UsageLimits.nextAttemptDelay`).
@@ -110,12 +112,14 @@ actor UsageClient {
 
     /// Drops the remembered login (consent withdrawn or usage limits turned off).
     func forget() {
+        generation += 1
         claudeToken = nil
     }
 
     func claude() async -> UsageFetch {
         guard Date() >= claudeNext else { return UsageFetch() }
         claudeNext = Date() + UsageLimits.minInterval
+        let started = generation
         let attempt = await Credentials.firstAccepted(remembered: claudeToken, attempt: { await self.getClaude($0) },
                                                       refused: { $0.status == 401 || $0.status == 403 })
         let answer: Answer
@@ -127,7 +131,7 @@ actor UsageClient {
             claudeToken = nil
             answer = refusal
         case .accepted(let accepted, let login):
-            claudeToken = login
+            if generation == started, !Task.isCancelled { claudeToken = login }
             answer = accepted
         }
         claudeRateLimited = answer.status == 429 ? claudeRateLimited + 1 : 0

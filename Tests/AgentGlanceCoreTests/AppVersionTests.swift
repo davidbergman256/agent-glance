@@ -16,6 +16,15 @@ struct AppVersionTests {
         #expect(v("v1.2.3").description == "1.2.3")
     }
 
+    @Test func remembersAPrereleaseSuffixButNotBuildMetadata() {
+        #expect(v("1.2.3-beta.1").isPrerelease)
+        #expect(v("v1.2.3-rc.1+build.7").isPrerelease)
+        #expect(!v("1.2.3").isPrerelease)
+        #expect(!v("1.2.3+build.7").isPrerelease)
+        #expect(!v("1.2.3+build-7").isPrerelease)  // a '-' inside build metadata doesn't count
+        #expect(!AppVersion([1, 2, 3]).isPrerelease)
+    }
+
     @Test func rejectsWhatIsNotAVersion() {
         for s in ["", "v", "latest", "1..2", "1.2.", ".1", "1.x", "-1.2", "1.2 3", "١.٢", "v-beta"] {
             #expect(AppVersion(s) == nil, "\(s)")

@@ -80,14 +80,18 @@ actor CloudClient {
     private var token: String?
     private var org: String?
     private let session = TokenRedirectGuard.session()
+    /// Bumped by `forget()`, so a poll that was in flight when it ran doesn't keep its login.
+    private var generation = 0
 
     /// Forgets the login and organization, so nothing is kept once cloud following is off.
     func forget() {
+        generation += 1
         token = nil
         org = nil
     }
 
     func list() async -> Result<[CloudSession], CloudProblem> {
+        let started = generation
         if org == nil { org = Credentials.organizationId() }
         guard let org else {
             return .failure(CloudProblem(message: "Cloud: no Claude organization in ~/.claude.json"))
@@ -106,7 +110,7 @@ actor CloudClient {
             self.org = nil
             return .failure(CloudProblem(message: "Cloud: login refused", status: 401))
         case .accepted(let result, let login):
-            token = login
+            if generation == started, !Task.isCancelled { token = login }
             switch result {
             case .success(let rows): return .success(rows)
             case .failure(.unauthorized): return .failure(CloudProblem(message: "Cloud: login refused", status: 401))
@@ -220,7 +224,8 @@ enum Credentials {
 
     private static let keychainState = Mutex(KeychainBackoff())
 
-    /// The keychain failed (denied, locked, prompt cancelled) and isn't being asked.
+    /// The keychain refused (prompt denied or cancelled), or failed in another way within the
+    /// last `KeychainBackoff.temporaryPause`, and isn't being asked.
     static var keychainPaused: Bool { keychainState.withLock { $0.paused } }
 
     /// Lets the keychain be asked again after a failure. Wired to the user's explicit retry

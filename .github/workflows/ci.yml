@@ -1,4 +1,4 @@
-# Builds and tests every push and pull request on the macOS the app targets.
+# Builds and tests pushes to main and every pull request on the macOS the app targets.
 name: CI
 
 on:

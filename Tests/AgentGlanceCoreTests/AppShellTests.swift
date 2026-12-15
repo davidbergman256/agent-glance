@@ -87,6 +87,13 @@ struct UpdateCheckTests {
         #expect(UpdateCheckResult.compare(current: AppVersion("1.1.9")!, latest: latest) == .available(latest))
         #expect(UpdateCheckResult.compare(current: AppVersion("1.2")!, latest: latest) == .upToDate(current: AppVersion("1.2")!))
         #expect(UpdateCheckResult.compare(current: AppVersion("1.3.0")!, latest: latest) == .upToDate(current: AppVersion("1.3.0")!))
+        // A pre-release of the same number is older than the final release; build metadata isn't.
+        #expect(UpdateCheckResult.compare(current: AppVersion("1.2.0-beta.1")!, latest: latest) == .available(latest))
+        #expect(UpdateCheckResult.compare(current: AppVersion("1.2.0+abc")!, latest: latest) == .upToDate(current: AppVersion("1.2.0")!))
+        #expect(UpdateCheckResult.compare(current: AppVersion("1.3.0-beta.1")!, latest: latest) == .upToDate(current: AppVersion("1.3.0")!))
+        let prereleaseLatest = GitHubRelease(version: AppVersion("1.2.0-rc.1")!, page: page)
+        #expect(UpdateCheckResult.compare(current: AppVersion("1.2.0-beta.1")!, latest: prereleaseLatest)
+            == .upToDate(current: AppVersion("1.2.0")!))
         #expect(UpdateCheckResult.upToDate(current: AppVersion("1.2.0")!).notice == "You're up to date (v1.2.0).")
         #expect(UpdateCheckResult.menuTitle(latest) == "Update available: Agent Glance 1.2.0…")
     }

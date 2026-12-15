@@ -30,7 +30,9 @@ enum ConsentPrompt {
             Reads your Claude login on this Mac and asks api.anthropic.com for your cloud sessions. \
             This endpoint is unofficial.
             """, on: AppSettings.isEnabled(.cloud) && AppSettings.consentRecorded)
-        let updates = option("Check for updates", caption: "Asks GitHub once a day whether a newer version is out.", on: true)
+        // Asked again (Connect… later), it keeps the answer the user already gave.
+        let updates = option("Check for updates", caption: "Asks GitHub once a day whether a newer version is out.",
+                             on: AppSettings.consentRecorded ? AppSettings.checkForUpdates : true)
 
         let alert = NSAlert()
         alert.messageText = "Connect Agent Glance"

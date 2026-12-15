@@ -30,12 +30,12 @@ All files live in `~/Library/Application Support/AgentGlance` (`Paths.supportDir
 
 ### Installing and removing hooks (`HookInstaller`)
 
-- Our entries are recognized by their command containing `agent-glance-hook`. Nothing else in the file is touched, including the order of the user's own hooks.
+- Our entries are recognized by their command containing `agent-glance-hook`. Nothing else changes in content, including the order of the user's own hooks within an event. The file is written back with `JSONSerialization` (`.prettyPrinted`, `.sortedKeys`, `.withoutEscapingSlashes`), though, so its formatting and the order of object keys may change.
 - `install()` removes our hook from every event key (so an event we stopped using doesn't linger), then puts the current entry under each wanted event. An entry that is only ours is replaced where it sits; an entry that mixes the user's hook with ours keeps the user's part. Nothing is written when the result equals the file.
 - `isCurrent()` is true when each wanted event has exactly one entry of ours, equal to what `install()` would write, and no other event has one. The app reinstalls when it isn't.
 - `uninstall()` writes nothing (not even the modification time changes) when nothing of ours was found.
 - A `hooks` value that isn't an object, or a wanted event whose value isn't a list, is refused with `malformedSettings` instead of being overwritten. Invalid JSON is refused too.
-- Symlinks are resolved, so a settings file linked from a dotfiles repo stays a link and the target is edited. Before the first real write, a byte copy is saved as `<file>.agentglance-bak` (0600). A new settings file is created 0600; an existing one keeps its mode.
+- Symlinks are resolved, so a settings file linked from a dotfiles repo stays a link and the target is edited. Before the first real write, a byte copy is saved as `<file>.agentglance-bak` (0600), next to the resolved file: for a symlinked settings file that is the link's target folder (a dotfiles repo, say), not `~/.claude` or `~/.codex`. A new settings file is created 0600; an existing one keeps its mode.
 
 ## One copy at a time
 
@@ -89,7 +89,7 @@ Nothing credentialed runs until the user has agreed in the first-run dialog and 
 ### Logins (`Credentials`, in `CloudPoller.swift`)
 
 - Read-only, never refreshed, written or logged, held in memory only while in use. Candidates, best first: the `claude` CLI's keychain item `Claude Code-credentials` (read with `/usr/bin/security find-generic-password`, the same way the CLI does, so the item's access list already allows it) while it hasn't expired, then `CLAUDE_CODE_OAUTH_TOKEN` from the environment of Claude Code processes the Claude app started (the app keeps that one fresh). The environment is parsed properly from `KERN_PROCARGS2` (`ProcessArguments`), never from argv. The login that worked last is reused, and the others are read only when it is refused (401/403).
-- The keychain runs on a GCD thread with a 10 s timeout. Exit 44 means "not found" and is tried again next time; any other failure (denied, locked, prompt cancelled, timeout) pauses keychain reads until `Credentials.resetKeychainBackoff()`, which is meant to run when the user turns usage limits or cloud sessions back on, so a denied prompt isn't repeated every minute.
+- The keychain runs on a GCD thread with a 10 s timeout. Exit 44 means "not found" and is tried again next time. A cancelled or denied prompt (exit 128 or 51) pauses keychain reads until `Credentials.resetKeychainBackoff()`, which runs when the user turns usage limits or cloud sessions back on, so a denied prompt isn't repeated every minute. Any other failure (another exit status, `security` not running, the timeout) pauses reads for 20 minutes only (`KeychainBackoff.temporaryPause`), so the login is tried again on its own.
 - Codex's login is `tokens.access_token` (and `account_id`) from `~/.codex/auth.json`.
 - Every request carrying a login goes through `TokenRedirectGuard`, an ephemeral `URLSession` whose delegate refuses a redirect to another host or to anything but https (`RedirectPolicy`).
 
@@ -97,7 +97,7 @@ Nothing credentialed runs until the user has agreed in the first-run dialog and 
 
 - Claude: `GET https://api.anthropic.com/api/oauth/usage` (header `anthropic-beta: oauth-2025-04-20`; what `/usage` in Claude Code shows): the 5-hour session, the week, and per-model weekly limits. Codex: `GET https://chatgpt.com/backend-api/wham/usage` (what `/status` in Codex shows): 5-hour and week.
 - Polled once a minute, and when the list opens if the numbers are older than 20 s. Each provider is asked at most once a minute. A 429 backs off 2, 4, 8, 16 then 30 minutes (or the server's Retry-After if longer). Any other 4xx except 401/403 backs off 30 minutes. A refused login is tried again at the normal pace, since the owning tool renews it on its own.
-- `liveFetchAllowed` gates every login read and request. While it is false the poller drops any remembered login. Codex's fallback, the limits Codex last wrote into its own session logs (`~/.codex/sessions/YYYY/MM/DD/*.jsonl`, `"rate_limits"`), is local and runs whenever the Codex source is on.
+- `liveFetchAllowed` gates every login read and request. While it is false the poller drops any remembered login. Codex's fallback, the limits Codex last wrote into its own session logs (`~/.codex/sessions/YYYY/MM/DD/*.jsonl`, `"rate_limits"`), is local and runs only while **Show usage limits** and the Codex source are both on. With usage limits off nothing is fetched or read, the Codex logs included.
 - Why the last live fetch failed (`UsageFailure`: no login, keychain unavailable, an HTTP status, an unrecognized response, offline) is shown in the meter's hover text.
 - The footer lines meters up in columns, turns them orange at 75% and red at 90%, dims numbers older than 10 minutes, and replaces a used-up limit's bar with a clock and the time to its reset (`2h 14m`, or a weekday when a day or more away).
 
@@ -115,7 +115,7 @@ Nothing credentialed runs until the user has agreed in the first-run dialog and 
 
 - First run (`hooksConsentAsked` false) shows one dialog with checkboxes for Claude Code, Codex, usage limits, cloud sessions and update checks. **Not now** records every option off and writes no files. The flag is set only after a button is chosen.
 - Installs from before this dialog existed keep their behaviour: usage meters on, cloud as stored, update checks on. The new settings default differently depending on whether the key exists.
-- Credentialed work (usage fetches, cloud polling, reading other processes' environment) starts only when consent is recorded and the matching setting is on.
+- Credentialed work (usage fetches, cloud polling, using `CLAUDE_CODE_OAUTH_TOKEN` from a Claude Code process's environment as a login) starts only when consent is recorded and the matching setting is on. The session-id lookup (`SessionProcesses`) reads Claude Code processes' environment at any time, but keeps only the variables it needs (`CLAUDE_CODE_HOST_SESSION_ID`); tokens are taken from it only by the credentialed code above.
 
 ## App location
 

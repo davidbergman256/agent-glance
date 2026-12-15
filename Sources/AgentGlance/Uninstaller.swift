@@ -13,10 +13,30 @@ enum Uninstaller {
 }
 
 extension AppDelegate {
+    /// Says why a source's hooks couldn't be removed; the uninstall stops there.
+    private func hooksNotRemoved(_ source: Source, installer: HookInstaller, error: Error) {
+        Log.hooks.error("Uninstall: couldn't remove \(source.rawValue, privacy: .public) hooks: \(error.localizedDescription, privacy: .public)")
+        let path = Self.displayPath(installer.settingsURL)
+        let failed = NSAlert()
+        failed.messageText = "Couldn't remove the \(Theme.sourceName(source)) hooks"
+        if case HookInstallerError.malformedSettings? = error as? HookInstallerError {
+            failed.informativeText = """
+            \(path) couldn't be read as JSON, so Agent Glance left it alone and stopped \
+            uninstalling. Fix the file (or remove the entries that mention agent-glance-hook), \
+            then choose Uninstall again.
+            """
+        } else {
+            failed.informativeText = """
+            Agent Glance couldn't change \(path) (\(error.localizedDescription)), so it stopped \
+            uninstalling. Fix that, then choose Uninstall again.
+            """
+        }
+        failed.runModal()
+    }
+
     func uninstall() {
-        let backups = Source.allCases.compactMap(installer).map {
-            $0.settingsURL.resolvingSymlinksInPath().appendingPathExtension("agentglance-bak")
-        }.filter { FileManager.default.fileExists(atPath: $0.path) }
+        let backups = Source.allCases.compactMap(installer).map(\.backupURL)
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
         let alert = NSAlert()
         alert.messageText = "Uninstall Agent Glance?"
         var text = """
@@ -33,23 +53,25 @@ extension AppDelegate {
         NSApp.activate()
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        // 1. Hooks, both agents, whether or not the source is on now.
-        for source in Source.allCases {
-            guard let installer = installer(source) else { continue }
+        // 1. Hooks, both agents, whether or not the source is on now. Every file is read
+        //    first, so one that can't be changed stops the uninstall before anything is written.
+        let installers = Source.allCases.compactMap { source in installer(source).map { (source, $0) } }
+        for (source, installer) in installers {
+            do { try installer.checkReadable() } catch {
+                hooksNotRemoved(source, installer: installer, error: error)
+                return
+            }
+        }
+        for (source, installer) in installers {
             do {
                 try installer.uninstall()
             } catch {
-                Log.hooks.error("Uninstall: couldn't remove \(source.rawValue, privacy: .public) hooks: \(error.localizedDescription, privacy: .public)")
-                let failed = NSAlert()
-                failed.messageText = "Couldn't remove the \(Theme.sourceName(source)) hooks"
-                failed.informativeText = """
-                \(Self.displayPath(installer.settingsURL)) couldn't be read as JSON, so Agent Glance left it \
-                alone and stopped uninstalling. Fix the file (or remove the entries that mention \
-                agent-glance-hook), then choose Uninstall again.
-                """
-                failed.runModal()
+                hooksNotRemoved(source, installer: installer, error: error)
                 return
             }
+            // If a later step stops, a relaunch must not put these hooks back.
+            AppSettings.setEnabled(source, false)
+            model.enabledSources.remove(source)
         }
         // 2. Launch at login.
         if SMAppService.mainApp.status != .notRegistered {

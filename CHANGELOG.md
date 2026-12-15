@@ -21,8 +21,8 @@ Getting Agent Glance ready for anyone to download and use.
 ### Changed
 
 - The hooks now run a copy of the helper in `~/Library/Application Support/AgentGlance/bin`, so moving or updating the app no longer breaks them or makes Codex ask to trust them again.
-- Hook installation keeps the order of your own hooks, writes nothing when nothing changes, keeps symlinked settings files as symlinks, and refuses to touch a file it doesn't understand.
-- Clicking a session that runs in a terminal now brings that terminal forward and says it can't pick the tab, instead of claiming it opened the session.
+- Hook installation keeps the order of your own hooks, writes nothing when nothing changes (when it does write, the file is reformatted with sorted keys), keeps symlinked settings files as symlinks, and refuses to touch a file it doesn't understand.
+- Clicking a session that runs in a terminal or editor (including Codex CLI sessions) now brings that terminal forward instead of the Claude or Codex desktop app, and says it can't pick the tab instead of claiming it opened the session. Because the exact tab can't be checked, text dictated to such a session is copied for you to paste.
 - ⌘-click explains why a pop-out failed (Claude not running, Accessibility missing, controls not found).
 - Cloud sessions are checked every 10 s when none is busy (was 3 s), and checking stops if the endpoint seems to be gone.
 - Usage requests back off for 30 minutes after an error that retrying won't fix.
@@ -31,10 +31,10 @@ Getting Agent Glance ready for anyone to download and use.
 ### Security
 
 - Logins are only read after you agree, and a request carrying one refuses redirects to other hosts.
-- A denied or cancelled keychain prompt isn't repeated.
+- A denied or cancelled keychain prompt isn't repeated until you turn usage limits or cloud sessions off and on again. Other keychain failures (a locked keychain, a timeout) are retried after a pause.
 - Dictated text is pasted through the clipboard as a transient item that clipboard managers skip, and a password manager's clipboard item is never read or written back.
 
-## [0.1.0] - 2026-12-14
+## 0.1.0 - 2026-12-14
 
 First working version, built from source; not published as a release.
 

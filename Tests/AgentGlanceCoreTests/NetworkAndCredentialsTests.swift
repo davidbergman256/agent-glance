@@ -18,7 +18,7 @@ struct ProcessArgumentsTests {
     @Test func parsesTheKernelLayout() throws {
         let buffer = procargs2(path: "/usr/local/bin/claude", args: ["claude", "--resume", "565b2962-feb9-4922-9a0b-faf4223f072d"],
                                env: ["HOME=/Users/x", "CLAUDE_CODE_OAUTH_TOKEN=from-env"])
-        let parsed = try #require(ProcessArguments(procargs2: buffer))
+        let parsed = try #require(ProcessArguments(procargs2: buffer, keepingEnvironment: ["HOME", "CLAUDE_CODE_OAUTH_TOKEN"]))
         #expect(parsed.executablePath == "/usr/local/bin/claude")
         #expect(parsed.arguments == ["claude", "--resume", "565b2962-feb9-4922-9a0b-faf4223f072d"])
         #expect(parsed.environment == ["HOME=/Users/x", "CLAUDE_CODE_OAUTH_TOKEN=from-env"])
@@ -26,24 +26,39 @@ struct ProcessArgumentsTests {
         #expect(SessionProcesses.sessionId(in: parsed) == "565b2962-feb9-4922-9a0b-faf4223f072d")
     }
 
+    @Test func keepsOnlyTheNamedEnvironmentVariables() throws {
+        let buffer = procargs2(path: "/usr/local/bin/claude", args: ["claude"],
+                               env: ["HOME=/Users/x", "CLAUDE_CODE_OAUTH_TOKEN=secret", "CLAUDE_CODE_HOST_SESSION_ID=local_a",
+                                     "CLAUDE_CODE_HOST_SESSION_ID_X=no"])
+        let none = try #require(ProcessArguments(procargs2: buffer))
+        #expect(none.environment.isEmpty)
+        #expect(none.arguments == ["claude"])
+        let host = try #require(ProcessArguments(procargs2: buffer, keepingEnvironment: ["CLAUDE_CODE_HOST_SESSION_ID"]))
+        #expect(host.environment == ["CLAUDE_CODE_HOST_SESSION_ID=local_a"])
+        #expect(host.environmentValue("CLAUDE_CODE_OAUTH_TOKEN") == nil)
+    }
+
     @Test func tokensAreTakenOnlyFromTheEnvironment() throws {
         // An argument that looks like a variable is not one.
+        let token: Set<String> = ["CLAUDE_CODE_OAUTH_TOKEN"]
         let inArgs = procargs2(path: "/bin/sh", args: ["sh", "-c", "x", "CLAUDE_CODE_OAUTH_TOKEN=from-argv"], env: ["HOME=/x"])
-        let parsed = try #require(ProcessArguments(procargs2: inArgs))
+        let parsed = try #require(ProcessArguments(procargs2: inArgs, keepingEnvironment: token))
         #expect(parsed.environmentValue("CLAUDE_CODE_OAUTH_TOKEN") == nil)
         // A name that merely ends with the wanted one doesn't match either.
         let suffix = try #require(ProcessArguments(procargs2: procargs2(path: "/bin/sh", args: ["sh"],
-                                                                        env: ["NOT_CLAUDE_CODE_OAUTH_TOKEN=x"])))
+                                                                        env: ["NOT_CLAUDE_CODE_OAUTH_TOKEN=x"]),
+                                                       keepingEnvironment: token))
         #expect(suffix.environmentValue("CLAUDE_CODE_OAUTH_TOKEN") == nil)
         // An empty value counts as absent.
         let empty = try #require(ProcessArguments(procargs2: procargs2(path: "/bin/sh", args: ["sh"],
-                                                                       env: ["CLAUDE_CODE_OAUTH_TOKEN="])))
+                                                                       env: ["CLAUDE_CODE_OAUTH_TOKEN="]),
+                                                      keepingEnvironment: token))
         #expect(empty.environmentValue("CLAUDE_CODE_OAUTH_TOKEN") == nil)
     }
 
     @Test func environmentEndsAtTheFirstEmptyString() throws {
         let buffer = procargs2(path: "/bin/sh", padding: 0, args: ["sh"], env: ["A=1"], trailing: ["CLAUDE_CODE_OAUTH_TOKEN=after-end"])
-        let parsed = try #require(ProcessArguments(procargs2: buffer))
+        let parsed = try #require(ProcessArguments(procargs2: buffer, keepingEnvironment: ["A", "CLAUDE_CODE_OAUTH_TOKEN"]))
         #expect(parsed.environment == ["A=1"])
         #expect(parsed.environmentValue("CLAUDE_CODE_OAUTH_TOKEN") == nil)
     }
@@ -73,10 +88,11 @@ struct ProcessArgumentsTests {
             p.waitUntilExit()
         }
         Thread.sleep(forTimeInterval: 0.2)
-        let ours = try #require(SessionProcesses.arguments(p.processIdentifier))
+        let ours = try #require(SessionProcesses.arguments(p.processIdentifier, keepingEnvironment: [name]))
         #expect(ours.executablePath == hookBinary.path)
         #expect(ours.arguments.last == "\(name)=from-argv")
         #expect(ours.environmentValue(name) == "from-env")
+        #expect(ours.environmentValue("HOME") == nil)  // not asked for, so not kept
         #expect(SessionProcesses.environmentValues(name, processName: "agent-glance-hook") == ["from-env"])
     }
 }
@@ -126,24 +142,45 @@ struct UsageNetworkPolicyTests {
         #expect(UsageFailure.keychainUnavailable.message.contains("keychain"))
     }
 
-    @Test func keychainStopsAfterARealFailureUntilReset() {
+    @Test func keychainStatusesMapToAnswers() {
         #expect(KeychainAnswer(exitStatus: 0) == .found)
         #expect(KeychainAnswer(exitStatus: 44) == .notFound)
-        #expect(KeychainAnswer(exitStatus: 51) == .failed)  // denied
-        #expect(KeychainAnswer(exitStatus: 128) == .failed)  // prompt cancelled
+        #expect(KeychainAnswer(exitStatus: 51) == .refused)  // denied
+        #expect(KeychainAnswer(exitStatus: 128) == .refused)  // prompt cancelled
+        #expect(KeychainAnswer(exitStatus: 36) == .failed)  // locked, no UI: may pass
+        #expect(KeychainAnswer(exitStatus: 1) == .failed)
         #expect(KeychainAnswer(exitStatus: nil) == .failed)  // didn't run or timed out
+    }
 
+    @Test func keychainStopsAfterARefusalUntilReset() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
         var backoff = KeychainBackoff()
-        backoff.record(.notFound)
-        #expect(!backoff.paused)  // no login is normal: ask again next time
-        backoff.record(.found)
-        #expect(!backoff.paused)
-        backoff.record(.failed)
-        #expect(backoff.paused)
-        backoff.record(.found)
-        #expect(backoff.paused)  // only an explicit reset resumes
+        backoff.record(.notFound, at: now)
+        #expect(!backoff.isPaused(at: now))  // no login is normal: ask again next time
+        backoff.record(.found, at: now)
+        #expect(!backoff.isPaused(at: now))
+        backoff.record(.refused, at: now)
+        #expect(backoff.isPaused(at: now))
+        #expect(backoff.isPaused(at: now.addingTimeInterval(7 * 86_400)))  // no time limit
+        backoff.record(.found, at: now)
+        #expect(backoff.isPaused(at: now))  // only an explicit reset resumes
         backoff.reset()
-        #expect(!backoff.paused)
+        #expect(!backoff.isPaused(at: now))
+    }
+
+    @Test func keychainPausesOnlyForAWhileAfterAnOtherFailure() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        var backoff = KeychainBackoff()
+        backoff.record(.failed, at: now)
+        #expect(backoff.isPaused(at: now))
+        #expect(backoff.isPaused(at: now.addingTimeInterval(KeychainBackoff.temporaryPause - 1)))
+        #expect(!backoff.isPaused(at: now.addingTimeInterval(KeychainBackoff.temporaryPause)))
+        // A later answer replaces the timed pause.
+        backoff.record(.found, at: now.addingTimeInterval(KeychainBackoff.temporaryPause))
+        #expect(backoff.pausedUntil == nil)
+        backoff.record(.failed, at: now)
+        backoff.reset()
+        #expect(!backoff.isPaused(at: now))
     }
 
     @Test func tokenRequestsOnlyFollowSameHostHttpsRedirects() {

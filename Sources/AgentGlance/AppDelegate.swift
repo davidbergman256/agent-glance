@@ -200,10 +200,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             var outcome = await Task.detached(priority: .userInitiated) { ClaudePopout.open(title: title) }.value
-            if outcome == .notListed || outcome == .appNotRunning {
-                // Not in the sidebar as it stands, or Claude isn't running: show the session in
-                // the main window (which starts Claude and lists it) and try once more.
-                let wasRunning = outcome == .notListed
+            if outcome == .notListed || outcome == .appNotRunning || outcome == .controlsNotFound {
+                // Not in the sidebar as it stands (or no session rows showing at all), or Claude
+                // isn't running: show the session in the main window (which starts Claude and
+                // lists it) and try once more. The second attempt's result decides the notice.
+                let wasRunning = outcome != .appNotRunning
                 _ = await focuser.open(session)
                 try? await Task.sleep(for: .seconds(wasRunning ? 1.5 : 3))
                 outcome = await Task.detached(priority: .userInitiated) { ClaudePopout.open(title: title) }.value
@@ -363,17 +364,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The first-run question, also behind "Connect…" in the empty panel. "Not now" records the
-    /// answer with everything off and writes no files.
+    /// answer with everything off and writes no files. A `swift run` build records the answer
+    /// too, but leaves the hook sources as they are (it follows the installed app's hooks).
     func connect() {
-        guard isAppBundle else {
-            model.showNotice("Hooks can only be installed from Agent Glance.app.")
-            return
-        }
         let choice = ConsentPrompt.run()
         AppSettings.recordConsent()
         model.consentRecorded = true
         guard let choice else {
-            for source in Source.allCases {
+            for source in Source.allCases where isAppBundle || !source.usesHooks {
                 AppSettings.setEnabled(source, false)
                 model.enabledSources.remove(source)
             }
@@ -383,8 +381,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updates.scheduleAutomatic()
             return
         }
-        for source in Source.allCases where source.usesHooks {
-            setSource(source, enabled: choice.sources.contains(source))
+        if isAppBundle {
+            for source in Source.allCases where source.usesHooks {
+                setSource(source, enabled: choice.sources.contains(source))
+            }
+        } else {
+            model.showNotice("Hooks can only be installed from Agent Glance.app. Your other choices were saved.")
         }
         setSource(.cloud, enabled: choice.sources.contains(.cloud))
         model.setUsageLimits(choice.usageLimits)

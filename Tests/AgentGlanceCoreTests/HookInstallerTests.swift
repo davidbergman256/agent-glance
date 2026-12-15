@@ -359,5 +359,68 @@ struct HookInstallerTests {
         #expect(stop?.first as? String == "a string the user put here")
         #expect(installer.isCurrent())
     }
-}
 
+    @Test func unreadableSettingsFileThrowsWithoutWriting() throws {
+        let original = Data(#"{"model":"opus"}"#.utf8)
+        try original.write(to: settings)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: settings.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settings.path) }
+
+        #expect(throws: (any Error).self) { try installer.install() }
+        #expect(throws: (any Error).self) { try installer.uninstall() }
+        #expect(throws: (any Error).self) { try installer.checkReadable() }
+        #expect(!installer.isCurrent())
+        #expect(!FileManager.default.fileExists(atPath: settings.path + ".agentglance-bak"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settings.path)
+        #expect(try Data(contentsOf: settings) == original)
+    }
+
+    @Test func missingSettingsFileIsReadableAsEmpty() throws {
+        try installer.checkReadable()
+        try installer.uninstall()  // nothing to remove: no error, no file
+        #expect(!FileManager.default.fileExists(atPath: settings.path))
+    }
+
+    @Test func danglingSymlinkIsWrittenThroughToItsTarget() throws {
+        // A dotfiles link whose target (and its folder) doesn't exist yet, given relative.
+        let target = dir.appendingPathComponent("dotfiles/claude/settings.json")
+        try FileManager.default.createSymbolicLink(atPath: settings.path, withDestinationPath: "dotfiles/claude/settings.json")
+
+        try installer.install()
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: settings.path) == "dotfiles/claude/settings.json")
+        let root = try JSONSerialization.jsonObject(with: Data(contentsOf: target)) as! [String: Any]
+        #expect(root["hooks"] != nil)
+        #expect(installer.isCurrent())
+        // There was nothing to back up.
+        #expect(!FileManager.default.fileExists(atPath: target.path + ".agentglance-bak"))
+        #expect(!FileManager.default.fileExists(atPath: settings.path + ".agentglance-bak"))
+    }
+
+    @Test func symlinkChainIsFollowedToTheEnd() throws {
+        let target = dir.appendingPathComponent("real.json")
+        let middle = dir.appendingPathComponent("middle.json")
+        try FileManager.default.createSymbolicLink(at: middle, withDestinationURL: target)
+        try FileManager.default.createSymbolicLink(at: settings, withDestinationURL: middle)
+
+        try installer.install()
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: settings.path) == middle.path)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: middle.path) == target.path)
+        #expect(FileManager.default.fileExists(atPath: target.path))
+        #expect(installer.isCurrent())
+    }
+
+    @Test func backupThatCantBeWrittenRefusesTheWrite() throws {
+        let original = Data(#"{"model":"opus"}"#.utf8)
+        try original.write(to: settings)
+        // Something already sits at the backup path that can't be written to: a dangling link
+        // into a folder that doesn't exist.
+        let backup = dir.appendingPathComponent("settings.json.agentglance-bak")
+        let nowhere = dir.appendingPathComponent("missing/backup")
+        try FileManager.default.createSymbolicLink(at: backup, withDestinationURL: nowhere)
+
+        #expect(throws: (any Error).self) { try installer.install() }
+        #expect(try Data(contentsOf: settings) == original)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: backup.path) == nowhere.path)
+        #expect(!FileManager.default.fileExists(atPath: nowhere.path))
+    }
+}

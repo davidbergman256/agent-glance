@@ -115,6 +115,12 @@ public struct HookInstaller: Sendable {
         try save(root)
     }
 
+    /// Throws what `uninstall()` would throw before writing anything: the file exists but can't
+    /// be read, or isn't a JSON object. Lets a caller check every file before changing any.
+    public func checkReadable() throws {
+        _ = try load()
+    }
+
     /// True when the file holds exactly what `install()` would write for us: under each of
     /// `events` one entry of ours, carrying `command`, and nothing of ours under any other
     /// event. A stale path, a changed timeout or an event we dropped all make it false, and
@@ -177,14 +183,28 @@ public struct HookInstaller: Sendable {
     // MARK: - File handling
 
     /// The file actually read and written. A settings file that is a symlink (say into a
-    /// dotfiles repo) is followed, so the atomic write replaces its target, not the link.
-    var resolvedURL: URL { settingsURL.resolvingSymlinksInPath() }
+    /// dotfiles repo) is followed, so the atomic write replaces its target, not the link. The
+    /// link is followed by hand, link by link, because `resolvingSymlinksInPath()` leaves a link
+    /// whose target doesn't exist yet as it is, and writing there would replace the link.
+    var resolvedURL: URL {
+        let fm = FileManager.default
+        var url = settingsURL.standardizedFileURL
+        // A chain longer than the kernel's own limit fails to read in `load()`, so nothing is written.
+        for _ in 0..<32 {
+            guard let destination = try? fm.destinationOfSymbolicLink(atPath: url.path) else { break }
+            url = URL(fileURLWithPath: destination, relativeTo: url.deletingLastPathComponent()).standardizedFileURL
+        }
+        return url.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent)
+    }
 
-    var backupURL: URL { resolvedURL.appendingPathExtension(Self.backupExtension) }
+    /// Where the one backup is kept: next to the file actually written.
+    public var backupURL: URL { resolvedURL.appendingPathExtension(Self.backupExtension) }
 
     /// Missing or blank files count as `{}`; anything else that isn't a JSON object is refused.
+    /// A file that exists but can't be read (no permission, an I/O error) throws that error,
+    /// so it is never overwritten as if it were empty.
     func load() throws -> [String: Any] {
-        guard let data = try? Data(contentsOf: resolvedURL) else { return [:] }
+        guard let data = try Self.readIfPresent(resolvedURL) else { return [:] }
         if data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) { return [:] }
         guard let obj = try? JSONSerialization.jsonObject(with: data), let dict = obj as? [String: Any] else {
             throw HookInstallerError.malformedSettings
@@ -192,14 +212,23 @@ public struct HookInstaller: Sendable {
         return dict
     }
 
+    /// The file's bytes, nil when there is no such file, or the error reading it.
+    static func readIfPresent(_ url: URL) throws -> Data? {
+        do {
+            return try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+            return nil
+        }
+    }
+
     /// Backs the file up once, then writes atomically, keeping the file's permissions (an
     /// atomic write would otherwise reset them). A file we create is 0600: settings files can
-    /// hold API keys in their `env`.
+    /// hold API keys in their `env`. If the backup can't be made, nothing is written.
     func save(_ root: [String: Any]) throws {
         let url = resolvedURL
         let fm = FileManager.default
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        writeBackupIfNeeded()
+        try writeBackupIfNeeded()
         let mode = (try? fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0o600
         let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try data.write(to: url, options: .atomic)
@@ -207,10 +236,28 @@ public struct HookInstaller: Sendable {
     }
 
     /// A real copy of the bytes (not `copyItem`, which would clone a symlink or extended
-    /// attributes), made once, before our first write to the file. Private to the user.
-    func writeBackupIfNeeded() {
-        let fm = FileManager.default
-        guard !fm.fileExists(atPath: backupURL.path), let data = try? Data(contentsOf: resolvedURL) else { return }
-        fm.createFile(atPath: backupURL.path, contents: data, attributes: [.posixPermissions: 0o600])
+    /// attributes), made once, before our first write to the file. Private to the user. Created
+    /// exclusively and never through a link; anything already in the way that isn't a readable
+    /// file (a dangling link, say) is an error, not a reason to skip the backup.
+    func writeBackupIfNeeded() throws {
+        let path = backupURL.path
+        guard !FileManager.default.fileExists(atPath: path), let data = try Self.readIfPresent(resolvedURL) else { return }
+        let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw Self.backupError(path: path, errno: errno) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.close()
+        } catch {
+            try? FileManager.default.removeItem(atPath: path)
+            throw error
+        }
+    }
+
+    private static func backupError(path: String, errno code: Int32) -> CocoaError {
+        CocoaError(.fileWriteUnknown, userInfo: [
+            NSFilePathErrorKey: path,
+            NSUnderlyingErrorKey: POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO),
+        ])
     }
 }

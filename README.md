@@ -2,7 +2,6 @@
 
 A small floating panel for macOS that shows every Claude Code and Codex session at a glance: which ones are working, which need your permission or an answer, and which are done.
 
-<!-- Maintainer: add a screenshot of the open panel at docs/images/panel.png (see docs/images/README.md). -->
 ![Agent Glance](docs/images/panel.png)
 
 ## What it shows
@@ -33,9 +32,9 @@ The menu bar icon shows the same dots for up to five sessions. Rows stay until y
 2. Unzip it and drag **Agent Glance** into your **Applications** folder *before* opening it. An app opened straight from Downloads runs from a temporary, read-only copy (macOS "App Translocation"); Agent Glance notices that and asks you to move it.
 3. Open it from Applications.
 
-**If macOS says it can't verify the developer.** This happens when a release isn't notarized by Apple. Whether a release is notarized depends on how it was built, so you may or may not see this. To open it anyway:
+**If macOS won't open it** with a message that it "can't verify the developer" or that Apple "could not verify 'Agent Glance' is free of malware". This happens when a release isn't notarized by Apple. Whether a release is notarized depends on how it was built, so you may or may not see this. To open it anyway:
 
-- Open **System Settings → Privacy & Security**, scroll down to the message about Agent Glance and click **Open Anyway**, then confirm. Or:
+- Try to open the app once and close the message with **Done** (not **Move to Trash**). Then open **System Settings → Privacy & Security**, scroll down to the message about Agent Glance and click **Open Anyway**, then confirm. The button only appears after that first try. Or:
 - Remove the quarantine flag in Terminal, then open the app normally:
 
   ```sh
@@ -62,7 +61,7 @@ Only do this for a download you got from this repository's Releases page.
 
 - **The panel** floats above other windows on every Space and never takes keyboard focus from the app you're using. Drag it wherever you like. In **Compact view** (menu, on by default) it rests as a small pill of dots and opens while the pointer is over it; click an empty spot in the open list to switch compact view on or off. Drag the list's right edge to make it wider.
 - **Preview**: point at a row's status text to see the agent's latest words. On a red or yellow row it also shows the full command or question and its choices.
-- **Click a row** to open that session: Claude desktop sessions open in the Claude app, Codex threads in Codex, and cloud sessions in the Claude app (or on claude.ai if the app isn't installed). A session running in a terminal brings that terminal app to the front, but Agent Glance can't pick the exact tab or pane.
+- **Click a row** to open that session: Claude desktop sessions open in the Claude app, Codex threads in Codex, and cloud sessions in the Claude app (or on claude.ai if the app isn't installed). A session running in a terminal or editor (a `claude` CLI or Codex CLI session, for example) brings that app to the front instead, even when the desktop app could show the session, but Agent Glance can't pick the exact tab or pane.
 - **⌘-click a Claude row** to open the session in the Claude app's own pop-out window, pinned on top of everything. This drives the Claude app through Accessibility, so it needs the Claude app in English with its sidebar showing. Codex rows open normally.
 - **Dictation**: click a row's mic and speak. Press Return (or click the mic again) to send, Esc to cancel. Agent Glance opens the session, checks that it is in front with its message box focused, then pastes your text and presses Return. If it can't confirm that, the text goes to the clipboard instead, with a notice saying where to paste it. Your clipboard is put back after sending. The mic on the compact pill dictates into the session that most recently needed you.
 - **Usage limits** (optional): the bottom of the open list shows your plan limits: Claude's 5-hour, weekly and per-model weekly limits, and Codex's 5-hour and weekly limits. Meters turn orange at 75% and red at 90%. A used-up limit shows the time until it resets. Point at a meter for its exact reset time, and for the reason if the last refresh failed. Numbers older than 10 minutes are dimmed.
@@ -85,7 +84,7 @@ Only do this for a download you got from this repository's Releases page.
 Click the dots in the menu bar for:
 
 - **Update available: Agent Glance X.Y.Z…** (only when there is one), **Show panel** / **Hide panel**, **Jump to next waiting session**, **Compact view**.
-- **Sources**: Claude Code, Codex and Claude cloud, each with a status line such as "Last event 3 min ago", "No events yet" or "Hooks need repair — click to fix". Click a source to turn it on or off. Turning Claude Code or Codex off removes its hooks.
+- **Sources**: Claude Code, Codex and Claude Code · Cloud, each with a status line such as "Last event 3 min ago", "No events yet" or "Hooks need repair — click to fix". Click a source to turn it on or off. Turning Claude Code or Codex off removes its hooks.
 - **Show usage limits**.
 - **Permissions**: whether Accessibility and Microphone are allowed, with a shortcut to the right System Settings pane when they aren't.
 - **Launch at login**, **Keyboard shortcuts**, **Check for updates automatically**.
@@ -101,13 +100,13 @@ Agent Glance has no telemetry, no analytics and no account. It runs entirely on 
 - The hook events Claude Code and Codex send it through a local socket: session id, working folder, prompts, tool names and inputs, and the agent's messages.
 - The session transcripts those events point to (for previews, and to notice turns that end without a hook, such as pressing Esc).
 - The Claude app's session records in `~/Library/Application Support/Claude/claude-code-sessions/` (titles, and whether a finished session waits on you).
-- `~/.codex/session_index.jsonl` (Codex thread titles) and `~/.codex/sessions/` (the plan limits Codex last wrote to its own logs).
-- The list of running processes, to notice when an agent process exits. For Claude Code processes, also their arguments and the session id the Claude app puts in their environment, to match them to their sessions.
+- `~/.codex/session_index.jsonl` (Codex thread titles) and, only with **Show usage limits** on, `~/.codex/sessions/` (the plan limits Codex last wrote to its own logs).
+- The list of running processes, to notice when an agent process exits. For Claude Code processes, also their arguments and, from their environment, only the variables needed to match them to their sessions (the session id the Claude app puts there). A login found in that environment is only used as described in the next point.
 - Only when **Show usage limits** or **Follow Claude cloud sessions** is on: your Claude login, from the keychain item `Claude Code-credentials` that the `claude` CLI keeps, or from the environment of Claude Code processes the Claude app starts. For usage limits, also the Codex login in `~/.codex/auth.json`. For cloud sessions, also your organization id from `~/.claude.json`.
 
 **What it writes**
 
-- Hook entries in `~/.claude/settings.json` and `~/.codex/hooks.json`. They are recognized by their command containing `agent-glance-hook`, and nothing else in those files is changed. Before the first change, a copy of the file is saved next to it as `settings.json.agentglance-bak` / `hooks.json.agentglance-bak`. If the settings file is a symlink (for example into a dotfiles repo), the file it points to is edited and the link stays.
+- Hook entries in `~/.claude/settings.json` and `~/.codex/hooks.json`. They are recognized by their command containing `agent-glance-hook`. Only those entries change in content, but the file is written back as formatted JSON with sorted keys, so its layout and key order may change. Before the first change, a copy of the file is saved next to it as `settings.json.agentglance-bak` / `hooks.json.agentglance-bak`. If the settings file is a symlink (for example into a dotfiles repo), the file it points to is edited, the link stays, and the backup is saved next to the file the link points to (inside your dotfiles repo, say), so ignore or delete it there; settings files can hold API keys.
 - `~/Library/Application Support/AgentGlance/` (readable only by you): `bin/agent-glance-hook` (the small program the hooks run), `events.sock`, `instance.lock`, `sessions.json` (your rows, kept until the Mac restarts) and `usage.json` (the last usage numbers).
 - Its preferences (`defaults` domain `com.agentglance.app`) and, if you turn it on, a login item.
 - The clipboard, briefly, while it pastes dictated text. The text is marked so clipboard managers don't keep it, and your previous clipboard is put back unless you copied something else in the meantime. A password manager's concealed item is never read or written back.
@@ -140,9 +139,9 @@ Opening a cloud session without the Claude app installed, **Update available**, 
 
 **Dictation or ⌘-click stopped working after an update.** macOS ties the Accessibility grant to the app's signature. Open System Settings → Privacy & Security → Accessibility, remove Agent Glance (−) and add it again. Do the same under Microphone if needed.
 
-**A keychain dialog mentions `security`.** With usage limits or cloud sessions on, Agent Glance reads the Claude CLI's login through Apple's `/usr/bin/security` tool, the same way the CLI itself does, so the dialog names that tool. Allow it to use the login. If you deny it, Agent Glance stops asking the keychain until you turn the setting off and on again.
+**A keychain dialog mentions `security`.** With usage limits or cloud sessions on, Agent Glance reads the Claude CLI's login through Apple's `/usr/bin/security` tool, the same way the CLI itself does, so the dialog names that tool. Allow it to use the login. If you deny it, Agent Glance stops asking the keychain until you turn **Show usage limits** or **Claude Code · Cloud** (under Sources) off and on again. Other keychain failures, such as a timeout, are retried on their own after 20 minutes.
 
-**"Couldn't update … settings: the file isn't valid JSON."** Agent Glance refuses to edit a settings file it can't parse rather than risk overwriting it. Fix the JSON (for example with `jq . ~/.claude/settings.json` to find the error), then click the source in the menu. The copy from before Agent Glance's first change is next to the file as `.agentglance-bak`.
+**"Couldn't update Claude Code settings: ~/.claude/settings.json isn't valid JSON."** (or the same for Codex and `~/.codex/hooks.json`). Agent Glance refuses to edit a settings file it can't parse rather than risk overwriting it. Fix the JSON (for example with `jq . ~/.claude/settings.json` to find the error), then click the source in the menu. This also appears for valid JSON when `hooks` isn't an object or one of its events isn't a list, which `jq` won't flag: fix or remove that entry. The copy from before Agent Glance's first change is next to the file (or next to the file a symlink points to) as `.agentglance-bak`.
 
 **The panel looks wrong or glitches.** On macOS 26 the panel uses a few private system interfaces for its glass look, the blur under it, and pointer shapes over it while another app is in front. To use only public APIs:
 
@@ -162,7 +161,7 @@ Your hooks don't change on update, because they point at the helper copy in Appl
 
 ## Uninstall
 
-Choose **Uninstall Agent Glance…** in the menu. It removes the hooks from both settings files, removes the login item, deletes `~/Library/Application Support/AgentGlance` and the app's preferences, moves the app to the Trash and quits. It leaves the `.agentglance-bak` backups next to your settings files; delete them yourself if you don't need them. To also clear the privacy grants:
+Choose **Uninstall Agent Glance…** in the menu. It removes the hooks from both settings files, removes the login item, deletes `~/Library/Application Support/AgentGlance` and the app's preferences, moves the app to the Trash and quits. It leaves the `.agentglance-bak` backups next to your settings files (for a symlinked file, next to the file the link points to); delete them yourself if you don't need them. To also clear the privacy grants:
 
 ```sh
 tccutil reset All com.agentglance.app
@@ -197,7 +196,7 @@ scripts/bundle.sh --install   # build "build/Agent Glance.app" and copy it to ~/
 UNIVERSAL=1 scripts/bundle.sh # arm64 + x86_64
 ```
 
-Running a build you made installs hooks that point at its helper, exactly like a downloaded release. Only one copy of Agent Glance runs at a time.
+A build you made installs the same hooks as a downloaded release. They all run the one helper at `~/Library/Application Support/AgentGlance/bin/agent-glance-hook`, and every build copies its own helper over that file when it starts, so the most recently launched Agent Glance decides which helper runs. Only one copy of Agent Glance runs at a time.
 
 `bundle.sh` signs with the first identity it finds: `$SIGN_IDENTITY`, then a "Developer ID Application" certificate, then a certificate named **Agent Glance Dev**, then ad hoc. An ad hoc signature changes on every build, so macOS forgets the Accessibility and Microphone grants each time. If you rebuild often, create a self-signed code-signing certificate named "Agent Glance Dev" in Keychain Access (Certificate Assistant → Create a Certificate, type Code Signing) so the grants stick.
 

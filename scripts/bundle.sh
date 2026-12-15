@@ -39,30 +39,42 @@ PRODUCTS="AgentGlance agent-glance-hook"
 # strangers); the author's local self-signed "Agent Glance Dev" (a stable identity keeps the
 # Accessibility and Microphone grants across rebuilds, which ad hoc signing loses every time);
 # ad hoc. The self-signed certificate isn't trusted, so it only shows up without -v.
-if [ -n "${SIGN_IDENTITY:-}" ]; then
-    IDENTITY="$SIGN_IDENTITY"
-else
-    IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
-        | sed -n 's/^ *[0-9][0-9]*) [0-9A-F]\{40\} "\(Developer ID Application: .*\)"$/\1/p' | head -n 1)"
-    if [ -z "$IDENTITY" ]; then
-        if security find-identity -p codesigning 2>/dev/null | grep -q '"Agent Glance Dev"'; then
-            IDENTITY="Agent Glance Dev"
-        else
-            IDENTITY="-"
-        fi
-    fi
-fi
-
+#
+# An identity found here is passed to codesign by its SHA-1, not its name: after a certificate
+# is renewed the old one stays valid too, and codesign refuses a name that matches both.
+#
 # A Developer ID signature is what notarization checks, and it needs a secure timestamp from
 # Apple's server. Other identities skip the timestamp so offline builds work.
 IS_DEVELOPER_ID=0
-case "$IDENTITY" in
-    "Developer ID Application:"*) IS_DEVELOPER_ID=1 ;;
-    -) ;;
-    *) if security find-identity -p codesigning 2>/dev/null | grep -F "$IDENTITY" | grep -q '"Developer ID Application:'; then
-           IS_DEVELOPER_ID=1
-       fi ;;
-esac
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+    IDENTITY="$SIGN_IDENTITY"
+    IDENTITY_NAME="$IDENTITY"
+    case "$IDENTITY" in
+        "Developer ID Application:"*) IS_DEVELOPER_ID=1 ;;
+        -) ;;
+        *) if security find-identity -p codesigning 2>/dev/null | grep -F "$IDENTITY" | grep -q '"Developer ID Application:'; then
+               IS_DEVELOPER_ID=1
+           fi ;;
+    esac
+else
+    DEVID="$(security find-identity -v -p codesigning 2>/dev/null \
+        | sed -n 's/^ *[0-9][0-9]*) \([0-9A-F]\{40\}\) "\(Developer ID Application: .*\)"$/\1 \2/p' | head -n 1)"
+    if [ -n "$DEVID" ]; then
+        IDENTITY="${DEVID%% *}"
+        IDENTITY_NAME="${DEVID#* }"
+        IS_DEVELOPER_ID=1
+    else
+        # Listed without -v (the certificate isn't trusted), so its line may end in a status.
+        IDENTITY="$(security find-identity -p codesigning 2>/dev/null \
+            | sed -n 's/^ *[0-9][0-9]*) \([0-9A-F]\{40\}\) "Agent Glance Dev"\( (.*)\)\{0,1\}$/\1/p' | head -n 1)"
+        if [ -n "$IDENTITY" ]; then
+            IDENTITY_NAME="Agent Glance Dev"
+        else
+            IDENTITY="-"
+            IDENTITY_NAME="-"
+        fi
+    fi
+fi
 
 if [ "$RELEASE" = 1 ] && [ "$IDENTITY" = "-" ]; then
     cat >&2 <<'MSG'
@@ -74,7 +86,7 @@ MSG
     exit 1
 fi
 if [ "$RELEASE" = 1 ] && [ "$IS_DEVELOPER_ID" = 0 ]; then
-    echo "bundle.sh: warning: \"$IDENTITY\" is not a Developer ID; other Macs will not open this build." >&2
+    echo "bundle.sh: warning: \"$IDENTITY_NAME\" is not a Developer ID; other Macs will not open this build." >&2
 fi
 
 # MARK: Build
@@ -118,6 +130,7 @@ if [ -z "${VERSION:-}" ]; then
 fi
 if [ -z "$VERSION" ]; then
     VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
+    echo "bundle.sh: warning: no git tag found (a source zip or shallow clone?); stamping $VERSION from Resources/Info.plist. Set VERSION=x.y.z to override." >&2
 fi
 VERSION="${VERSION#v}"
 if [ -z "${BUILD:-}" ]; then
@@ -152,7 +165,11 @@ codesign --verify --strict --deep "$APP"
 if [ "$IDENTITY" = "-" ]; then
     echo "signed ad hoc (macOS forgets Accessibility and Microphone grants on every rebuild)"
 else
-    echo "signed with: $IDENTITY"
+    if [ "$IDENTITY_NAME" = "$IDENTITY" ]; then
+        echo "signed with: $IDENTITY"
+    else
+        echo "signed with: $IDENTITY_NAME ($IDENTITY)"
+    fi
 fi
 echo "built $APP ($VERSION, build $BUILD$( [ "${UNIVERSAL:-0}" = 1 ] && echo ', universal' ))"
 

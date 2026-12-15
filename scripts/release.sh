@@ -49,6 +49,15 @@ if [ "$PUBLISH" = 1 ]; then
         echo "release.sh: the working tree has uncommitted changes; commit them before publishing" >&2
         exit 1
     fi
+    # A tag that already exists must be the commit being built, or the release would carry a
+    # binary from another commit than its tag.
+    GIT_TERMINAL_PROMPT=0 git fetch --tags --quiet 2>/dev/null || true
+    if TAGGED="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")"; then
+        if [ "$TAGGED" != "$(git rev-parse HEAD)" ]; then
+            echo "release.sh: tag $TAG is $TAGGED, not HEAD ($(git rev-parse HEAD)); check out $TAG first" >&2
+            exit 1
+        fi
+    fi
 fi
 
 NOTARIZE=0
@@ -112,6 +121,12 @@ if [ "$PUBLISH" = 1 ]; then
         # failing; a release that is already out is never touched.
         if [ "$IS_DRAFT" != true ]; then
             echo "release.sh: release $TAG is already published; not replacing its assets" >&2
+            exit 1
+        fi
+        # A draft made here has no tag until it is published: check the commit it targets.
+        TARGET="$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish 2>/dev/null || true)"
+        if printf '%s\n' "$TARGET" | grep -Eq '^[0-9a-f]{40}$' && [ "$TARGET" != "$(git rev-parse HEAD)" ]; then
+            echo "release.sh: draft release $TAG targets $TARGET, not HEAD; not replacing its assets" >&2
             exit 1
         fi
         gh release upload "$TAG" "$ZIP" "$ZIP.sha256" --clobber
