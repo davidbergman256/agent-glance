@@ -18,7 +18,8 @@ struct PanelView: View {
     /// Width when the current edge drag began; non-nil while resizing (keeps the list open).
     @State private var dragStartWidth: CGFloat?
     @State private var hoverTask: Task<Void, Never>?
-    @Namespace private var glass
+    @State private var listSize: CGSize = .zero
+    @State private var pillSize = CGSize(width: 120, height: 34)
     static let motion = Animation.smooth(duration: 0.3)
 
     private var expanded: Bool {
@@ -26,41 +27,59 @@ struct PanelView: View {
     }
 
     var body: some View {
+        // One slab of glass, sized to whichever of the pill and the list is showing. Folding
+        // and unfolding resize that one slab; the contents cross-fade inside it.
+        let surface = expanded ? listSize : pillSize
         ZStack(alignment: .topLeading) {
-            // Invisible copy of the expanded list: sizes the window so expanding never resizes it.
+            // Invisible copies that measure both states: the list's size also sizes the
+            // window, so expanding never resizes it.
             list.hidden()
                 .environment(\.isMeasuringCopy, true)
                 .transaction { $0.animation = nil }
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+                    // A preview opening, or a row coming or going: the slab follows the rows
+                    // with the same animation. Dragging the width follows the pointer exactly.
+                    let animate = listSize != .zero && dragStartWidth == nil
+                    withAnimation(animate ? SessionItem.motion : nil) { listSize = size }
                     // Room around the glass for its shadow.
                     onSize(CGSize(width: size.width + 2 * Theme.shadowMargin, height: size.height + 2 * Theme.shadowMargin))
                 }
-            GlassEffectContainer {
+            pill.hidden()
+                .environment(\.isMeasuringCopy, true)
+                .transaction { $0.animation = nil }
+                .onGeometryChange(for: CGSize.self, of: { $0.size }) { pillSize = $0 }
+            GlassSlab(cornerRadius: Theme.listCornerRadius)
+                .frame(width: surface.width, height: surface.height)
+            // A real container (not a Group), so the outgoing and incoming contents are both
+            // clipped to the slab while it changes size.
+            ZStack(alignment: .topLeading) {
                 if expanded {
                     list
+                        .animation(SessionItem.motion, value: openLine)
                         .overlay(alignment: .trailing) { resizeHandle }
-                        .glassEffect(Theme.glass, in: .rect(cornerRadius: Theme.listCornerRadius, style: .continuous))
-                        .glassEffectID("surface", in: glass)
-                        .glassDepth(RoundedRectangle(cornerRadius: Theme.listCornerRadius, style: .continuous))
-                        .transition(.asymmetric(
-                            insertion: .scale(scale: 0.6, anchor: .topLeading).combined(with: .opacity),
-                            removal: .scale(scale: 0.6, anchor: .topLeading).combined(with: .opacity)))
+                        .transition(.opacity)
                 } else {
-                    CompactPill(sessions: model.store.sessions) {
-                        onMic(model.store.mostRecentAttention)
-                    }
-                    .glassEffect(Theme.glass.interactive(), in: .capsule)
-                    .glassEffectID("surface", in: glass)
-                    .glassDepth(Capsule())
-                    .transition(.opacity)
-                    .onTapGesture(perform: toggleCompact)
+                    pill
+                        .transition(.opacity)
+                        .onTapGesture(perform: toggleCompact)
                 }
             }
+            .fixedSize()
+            .frame(width: surface.width, height: surface.height, alignment: .topLeading)
+            .clipShape(.rect(cornerRadius: Theme.listCornerRadius))
             .onHover(perform: hoverChanged)
+            .zIndex(1)
         }
+        .animation(Self.motion, value: expanded)
         .padding(Theme.shadowMargin)
         .fixedSize()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var pill: some View {
+        CompactPill(sessions: model.store.sessions) {
+            onMic(model.store.mostRecentAttention)
+        }
     }
 
     private var list: some View {
@@ -68,7 +87,7 @@ struct PanelView: View {
             if model.store.sessions.isEmpty {
                 HStack(spacing: 8) {
                     StatusDot(state: nil)
-                    Text("No active sessions").font(Theme.status).foregroundStyle(.secondary)
+                    Text("No active sessions").font(Theme.status).foregroundStyle(Theme.text2)
                 }
                 .padding(.horizontal, 10)
                 .frame(height: Theme.rowHeight)
@@ -77,7 +96,7 @@ struct PanelView: View {
                 if model.store.showsSectionHeadings {
                     Text(Theme.sourceName(section.source))
                         .font(Theme.heading)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Theme.text3)
                         .padding(.horizontal, 10)
                         .padding(.top, 5)
                         .padding(.bottom, 1)
@@ -92,7 +111,7 @@ struct PanelView: View {
             if let problem = model.cloudProblem, model.store.sessions.contains(where: { $0.key.source == .cloud }) {
                 Text(problem)
                     .font(Theme.status)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Theme.text3)
                     .lineLimit(2)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
@@ -100,7 +119,7 @@ struct PanelView: View {
             if let notice = model.notice {
                 Text(notice)
                     .font(Theme.status)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.text2)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
             }
@@ -110,8 +129,16 @@ struct PanelView: View {
         }
         .padding(Theme.listPadding)
         .frame(width: model.listWidth, alignment: .leading)
-        .contentShape(.rect(cornerRadius: Theme.listCornerRadius, style: .continuous))
+        .contentShape(.rect(cornerRadius: Theme.listCornerRadius))
         .onTapGesture(perform: toggleCompact)  // rows and mic buttons handle their own clicks first
+    }
+
+    /// What is open under a row, if anything: the rows move for it in one animation.
+    private var openLine: String {
+        if let key = model.dictatingKey { return "dictating \(key)" }
+        guard let key = model.previewKey, let session = model.store.sessions.first(where: { $0.key == key }),
+              let preview = model.preview(for: session) else { return "" }
+        return "\(key) \(preview.need ?? "") \(preview.said ?? "")"
     }
 
     /// A thin strip on the right edge (bottom-right corner included): drag it to change the
@@ -193,7 +220,7 @@ struct SessionItem: View {
     static let openDelay: Duration = .milliseconds(90)
     /// Time to move from the status down into the preview before it closes.
     static let closeDelay: Duration = .milliseconds(150)
-    static let motion = Animation.easeOut(duration: 0.1)
+    static let motion = Animation.easeOut(duration: 0.14)
 
     private var preview: RowPreview? {
         guard model.previewKey == session.key, model.dictatingKey != session.key else { return nil }
@@ -222,7 +249,6 @@ struct SessionItem: View {
                     .transition(.opacity)
             }
         }
-        .animation(Self.motion, value: preview)
         .onChange(of: preview == nil) { _, closed in if closed { overPreview = false } }
         .onHover { inside in
             // Anywhere on the row: read the transcript now so the preview opens instantly.
@@ -272,7 +298,7 @@ struct PreviewLine: View {
             }
             if let said = preview.said {
                 Text(rendered(said))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.text2)
                     .lineLimit(preview.need == nil ? 6 : 4)
             }
         }
@@ -295,11 +321,11 @@ struct DictationLine: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(transcript.isEmpty ? "Listening…" : transcript)
                 .font(Theme.title.weight(.regular))
-                .foregroundStyle(transcript.isEmpty ? .secondary : .primary)
+                .foregroundStyle(transcript.isEmpty ? Theme.text2 : Color.primary)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Return to send · Esc to cancel")
                 .font(Theme.status)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Theme.text3)
         }
         .padding(.leading, 27)
         .padding(.trailing, 10)

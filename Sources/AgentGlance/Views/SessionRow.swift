@@ -22,14 +22,14 @@ struct SessionRow: View {
             CloseableDot(state: session.state, halted: session.isHalted, onClose: onClose)
             Text(session.title)
                 .font(Theme.title)
-                .foregroundStyle(session.isHalted ? .secondary : .primary)
+                .foregroundStyle(session.isHalted ? Theme.text2 : Color.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             statusText
                 .font(Theme.status)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.text2)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(width: statusWidth, alignment: .leading)
@@ -80,8 +80,8 @@ struct CloseableDot: View {
         ZStack {
             if hovering && !measuring {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.text2)
                     .transition(.opacity)
             } else {
                 StatusDot(state: state, halted: halted)

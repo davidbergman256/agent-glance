@@ -43,7 +43,7 @@ private struct UsageGrid: View {
                 GridRow {
                     Text(provider.source == .codex ? "Codex" : "Claude")
                         .font(Theme.heading)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Theme.text3)
                         .padding(.trailing, 6)
                         .opacity(stale ? 0.6 : 1)
                         .help(stale ? "As of \(provider.fetchedAt.formatted(date: .omitted, time: .shortened))" : "")
@@ -64,7 +64,7 @@ private struct UsageGrid: View {
         let tip = help(window)
         let opacity = dim ? 0.6 : 1
         Text(window.label)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Theme.text2)
             .opacity(opacity)
             .help(tip)
         if let reset = exhaustedReset(window) {
@@ -72,7 +72,7 @@ private struct UsageGrid: View {
             // and the number (they span both, so no column moves and nothing else is shown).
             HStack(spacing: 3) {
                 Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .medium))
                 Text(UsageLimits.countdownText(to: reset, now: now))
                     .monospacedDigit()
                     .lineLimit(1)

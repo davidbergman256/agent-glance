@@ -2,7 +2,7 @@ import AgentGlanceCore
 import AppKit
 import SwiftUI
 
-/// Colors and type: Apple system colors at full strength, SF Mono.
+/// Colors and type: Apple system colors at full strength, one typeface at one size.
 enum Theme {
     static func nsColor(_ state: SessionState) -> NSColor {
         switch state {
@@ -24,15 +24,33 @@ enum Theme {
         }
     }
 
-    // SF Mono, matching Millisecond Menu Clock and Focus Bar. Half a point under
-    // the old Rounded sizes because monospaced glyphs run wider.
-    static let title = Font.system(size: 12, weight: .medium, design: .monospaced)
-    static let status = Font.system(size: 11, weight: .regular, design: .monospaced)
-    static let heading = Font.system(size: 10.5, weight: .semibold, design: .monospaced)
+    // One face, one size, one weight for every line of text. Hierarchy comes from opacity
+    // alone. Digits are fixed-width so countdowns and percentages don't jitter.
+    static let text = systemFont(size: fontSize, weight: fontWeight)
+    /// Between regular and medium: light text on dark glass reads thinner than its weight, so
+    /// regular looks weak and medium looks heavy.
+    static let fontSize: CGFloat = 14
+    static let fontWeight: CGFloat = 470
 
-    /// The panel's Liquid Glass: the standard variant, which bends and lights what's behind it
-    /// and keeps text legible on any wallpaper.
-    static let glass = Glass.regular
+    /// The system font at any point on its weight axis (400 is regular, 510 medium), with
+    /// fixed-width digits. `Font.Weight` only offers the named steps.
+    static func systemFont(size: CGFloat, weight: CGFloat) -> Font {
+        let base = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
+        let weightAxis = 0x7767_6874  // 'wght'
+        let descriptor = base.fontDescriptor.addingAttributes([.variation: [weightAxis: weight]])
+        return Font(NSFont(descriptor: descriptor, size: size) ?? base)
+    }
+    static let title = text
+    static let status = text
+    static let heading = text
+
+    /// Secondary and tertiary text.
+    static let text2 = Color.primary.opacity(0.7)
+    static let text3 = Color.primary.opacity(0.5)
+
+    /// The glass (see `GlassBodyView`): the blur under it, and how dark its face is.
+    static let glassBlur: Double = 6
+    static let glassFace: Double = 0.6
     /// Clear space around the glass inside the window, for its shadow.
     static let shadowMargin: CGFloat = 20
 

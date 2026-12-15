@@ -137,4 +137,9 @@ struct TranscriptPreviewTests {
         #expect(text?.count == TranscriptPreview.limit)
         #expect(text?.hasSuffix("…") == true)
     }
+
+    @Test func directiveLinesAreSkipped() {
+        #expect(TranscriptPreview.clean("::browser-complete{title=\"x\"}\nAll set.") == "All set.")
+        #expect(TranscriptPreview.clean("std::move{ }") == "std::move{ }")
+    }
 }

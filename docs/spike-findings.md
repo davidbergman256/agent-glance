@@ -26,3 +26,17 @@ These findings come from logging every hook event in the Claude desktop app (Cod
 
 - **Task 8:** focusing uses deep links for both apps, and no Accessibility sidebar walk is needed. For Claude, look up `local_<uuid>` from `cliSessionId` on demand and cache it.
 - **Task 5:** `codexEvents` keeps `PermissionRequest`, because Codex supports it and it fires once approvals are turned on. `Notification` stays Claude-only.
+
+## Pop-out and pin through Accessibility (2026-12-14)
+
+These findings come from probing the Claude app (19.9903.1) and the Codex app (26.1002) from Agent Glance, which holds the Accessibility grant.
+
+- **No link:** `claude://` has no route that opens an existing session in a pop-out window (`claude://code/new?window=new` covers new sessions only). `codex://threads/<id>` opens in the main window only.
+- **Claude's web controls are readable:** sidebar rows carry an `AXPopUpButton` named `More options for <session title>`. A pop-out window has the session's title and an `AXCheckBox` named `Keep window on top`. Rows carry no session id, only the title.
+- **`AXPress` does nothing on web controls:** it returns success and has no effect. Two things do work:
+  - **`AXShowMenu`** on a row's button opens the row's menu with the keyboard focus on its first item, `Open in`. Right arrow opens the submenu (`Split view`, `New window`); Down and Return pick `New window`. The same button in the main window's header opens a menu that also starts with `Open in`.
+  - **Setting `AXFocused`** on the pin and sending Space toggles it.
+- **Keys:** sent with `CGEvent.postToPid` to the Claude app only. They go to whatever has the keyboard focus there, so each one is sent only after checking the focused element.
+- **Proof of the pin:** the pin's state is not exposed. The window's level from `CGWindowListCopyWindowInfo` is: 0 normal, 3 pinned. The window is matched by its frame.
+- **Timing:** about 0.7 s from the call to a pinned window.
+- **Codex:** its strings include `Open in new window` and `Keep window on top`, but with Codex in the background its focused element read as none, and `AXPress`, `AXShowMenu` and setting focus on its `More actions` button opened nothing. Not pursued further.

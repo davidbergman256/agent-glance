@@ -17,6 +17,7 @@ final class FloatingPanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         isReleasedWhenClosed = false
+        appearance = NSAppearance(named: .darkAqua)  // dark glass and white text in both modes
         let host = NSHostingController(rootView: content)
         host.sizingOptions = []  // sized by fit(_:) so collapse animations aren't clipped
         host.view.wantsLayer = true
@@ -34,14 +35,23 @@ final class FloatingPanel: NSPanel {
     /// How long a collapse animation runs before the window shrinks to fit.
     static let shrinkDelay: TimeInterval = 0.32
 
-    /// The window is always as big as the expanded list (the area around the pill is fully
-    /// transparent, so clicks there fall through to the windows below). It only resizes when
-    /// rows come or go: at once when growing, after the collapse animation when shrinking.
-    /// The top-left corner stays put, so the pill never moves and the list grows to the right.
+    /// Spare height the window keeps below the list. A preview or a dictation line opening
+    /// under a row grows the list into it, so the window itself doesn't resize: a resize can
+    /// reach the screen a frame apart from the list's own layout, which shows as a jump.
+    static let headroom: CGFloat = 260
+
+    /// The window is always bigger than the expanded list (the area around the glass is fully
+    /// transparent, so clicks there fall through to the windows below). It resizes when the
+    /// width changes or the spare height runs out or piles up: at once when growing, after the
+    /// collapse animation when shrinking. The top-left corner stays put, so the pill never
+    /// moves and the list grows to the right and down.
     func fit(_ size: CGSize) {
-        let target = NSSize(width: ceil(size.width), height: ceil(size.height))
-        guard target != frame.size else { return }
+        let spare = frame.height - ceil(size.height)
+        let heightFits = spare >= 0 && spare <= 2 * Self.headroom
+        let target = NSSize(width: ceil(size.width),
+                            height: heightFits ? frame.height : ceil(size.height) + Self.headroom)
         pendingShrink?.cancel()
+        guard target != frame.size else { return }
         if target.width >= frame.width && target.height >= frame.height {
             resize(to: target)
         } else {

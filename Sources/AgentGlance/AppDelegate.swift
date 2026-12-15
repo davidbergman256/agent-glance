@@ -7,6 +7,7 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     let focuser = SessionFocuser()
+    private var pinning = false
     private var panel: FloatingPanel!
     private var statusItem: StatusItemController!
 
@@ -15,7 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         BackgroundCursor.enable()
         panel = FloatingPanel(content: PanelView(
             model: model,
-            onFocus: { [weak self] session in self?.focus(session) },
+            onFocus: { [weak self] session in
+                // Command-click pins the session in a window of its own; a plain click opens it.
+                if NSEvent.modifierFlags.contains(.command) { self?.pin(session) } else { self?.focus(session) }
+            },
             onClose: { [weak self] session in self?.model.dismiss(session.key) },
             onMic: { [weak self] session in self?.dictate(into: session) },
             onSize: { [weak self] size in self?.panel?.fit(size) },
@@ -73,6 +77,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             let verified = await focuser.focus(session)
             if !verified { model.showNotice("Opened \(Theme.sourceName(session.key.source)), but couldn't confirm the session.") }
+        }
+    }
+
+    /// Command-click: the session in a window of its own that stays on top. That window is the
+    /// Claude app's own pop-out (see `ClaudePopout`); where that can't be done the session opens
+    /// the normal way and a notice says why.
+    func pin(_ session: Session) {
+        guard session.key.source != .codex else {
+            focus(session)
+            model.showNotice("Codex has no pop-out Agent Glance can open. Opened it in Codex.")
+            return
+        }
+        guard !pinning else { return }
+        pinning = true
+        let title = session.title
+        Task {
+            var outcome = await Task.detached(priority: .userInitiated) { ClaudePopout.open(title: title) }.value
+            if outcome == .notListed {
+                // Not in the sidebar as it stands: show the session in the main window, which
+                // lists it, and try once more.
+                focus(session)
+                try? await Task.sleep(for: .seconds(1.5))
+                outcome = await Task.detached(priority: .userInitiated) { ClaudePopout.open(title: title) }.value
+            }
+            pinning = false
+            switch outcome {
+            case .pinned: break
+            case .opened: model.showNotice("Opened in its own window. Couldn't pin it: use the pin in its title bar.")
+            case .notListed: model.showNotice("Couldn't find \(title) in Claude's sidebar to pop it out.")
+            case .failed(let why):
+                focus(session)
+                model.showNotice(why)
+            }
         }
     }
 

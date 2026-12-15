@@ -8,8 +8,8 @@ struct MicButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "mic")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(recording ? Color.white : Color.secondary)
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(recording ? Color.white : Theme.text2)
                 .frame(width: 22, height: 22)
                 .background {
                     if recording { Circle().fill(Color(nsColor: .systemRed)) }

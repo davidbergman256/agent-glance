@@ -46,18 +46,25 @@ public enum TranscriptPreview {
         return nil
     }
 
-    /// Trims, drops blank-line runs and markdown headings' hashes.
+    /// Trims, drops blank-line runs, app directives and markdown headings' hashes.
     static func clean(_ s: String) -> String {
         var lines: [String] = []
         for raw in s.split(separator: "\n", omittingEmptySubsequences: false) {
             var line = raw.trimmingCharacters(in: .whitespaces)
             while line.hasPrefix("#") { line.removeFirst() }
             line = line.trimmingCharacters(in: .whitespaces)
+            if isDirective(line) { continue }
             if line.isEmpty, lines.last?.isEmpty ?? true { continue }
             lines.append(line)
         }
         while lines.last?.isEmpty == true { lines.removeLast() }
         return lines.joined(separator: "\n")
+    }
+
+    /// A line that is an instruction to the agent's own app, not words for the reader, such as
+    /// Codex's `::browser-complete{title="…"}`.
+    static func isDirective(_ line: some StringProtocol) -> Bool {
+        line.hasPrefix("::") && line.hasSuffix("}") && line.dropFirst(2).first?.isLetter == true
     }
 
     static func clip(_ s: String) -> String {

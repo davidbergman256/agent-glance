@@ -15,7 +15,7 @@ struct StatusDot: View {
     var body: some View {
         Group {
             if halted {
-                Circle().strokeBorder(Color.secondary, lineWidth: 1.5)
+                Circle().strokeBorder(Theme.text2, lineWidth: 1.5)
             } else {
                 DotLayerView(color: state.map(Theme.nsColor) ?? .tertiaryLabelColor,
                              pulsing: state == .working && !measuring)
