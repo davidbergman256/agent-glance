@@ -51,8 +51,9 @@ enum Theme {
     /// The glass (see `GlassBodyView`): the blur under it, and how dark its face is.
     static let glassBlur: Double = 6
     static let glassFace: Double = 0.6
-    /// Clear space around the glass inside the window, for its shadow.
-    static let shadowMargin: CGFloat = 20
+    /// Clear space around the glass inside the window, for its shadow (which reaches 33 pt
+    /// below the glass and 23 pt to the sides: less room cuts it off in a hard line).
+    static let shadowMargin: CGFloat = 36
 
     static let rowHeight: CGFloat = 24
     static let dotSize: CGFloat = 9
