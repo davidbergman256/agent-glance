@@ -111,3 +111,73 @@ struct CloudTests {
         #expect(DeepLinks.bundleId(.cloud) == "com.anthropic.claudefordesktop")
     }
 }
+
+
+struct CloudTasksTests {
+    func page(_ payloads: [[String: Any]]) -> Data {
+        try! JSONSerialization.data(withJSONObject: ["data": payloads.map { ["created_at": "2026-12-17T10:00:00Z", "payload": $0] }])
+    }
+    func agent(_ i: Int, _ state: String, error: Any? = nil) -> [String: Any] {
+        var e: [String: Any] = ["type": "workflow_agent", "index": i, "label": "hunt-\(i)", "state": state]
+        if let error { e["error"] = error }
+        return e
+    }
+    func progress(_ task: String, _ agents: [[String: Any]]) -> [String: Any] {
+        ["type": "system", "subtype": "task_progress", "task_id": task,
+         "workflow_progress": [["type": "workflow_phase", "index": 1, "title": "Hunt"]] + agents]
+    }
+
+    /// Newest first: each run's newest snapshot counts; older snapshots and ended runs don't.
+    @Test func countsRunningWorkflowAgentsFromTheNewestSnapshot() {
+        let running = (1...14).map { agent($0, $0 % 2 == 0 ? "progress" : "start") }
+        let data = page([
+            progress("w2", running + [agent(15, "done"), agent(16, "progress", error: "boom"), agent(17, "progress", error: NSNull())]),
+            ["type": "system", "subtype": "task_started", "task_id": "a1", "task_type": "local_agent", "is_backgrounded": true],
+            ["type": "system", "subtype": "task_started", "task_id": "a2", "task_type": "local_agent", "is_backgrounded": false],
+            ["type": "system", "subtype": "task_notification", "task_id": "w1", "status": "completed"],
+            progress("w2", [agent(1, "progress")]),  // older snapshot of w2
+            progress("w1", (1...6).map { agent($0, "progress") }),  // ended run
+            ["type": "system", "subtype": "task_started", "task_id": "w2", "task_type": "local_workflow"],
+        ])
+        #expect(CloudTasks.runningAgents(eventsPage: data) == 15 + 1)
+    }
+
+    @Test func stoppedRunAndUnrecognizedPages() {
+        let data = page([
+            ["type": "system", "subtype": "task_updated", "task_id": "w1", "patch": ["status": "killed"]],
+            progress("w1", [agent(1, "progress")]),
+        ])
+        #expect(CloudTasks.runningAgents(eventsPage: data) == 0)
+        #expect(CloudTasks.runningAgents(eventsPage: Data("{}".utf8)) == nil)
+        #expect(CloudTasks.runningAgents(eventsPage: page([])) == 0)
+    }
+
+    @Test func eventsURLAsksForSystemMessagesOnly() throws {
+        let url = try #require(CloudTasks.eventsURL(sessionId: "session_01JSbkCKCpwSceHUJBi3aSaP"))
+        #expect(url.host == "api.anthropic.com")
+        #expect(url.path == "/v1/code/sessions/session_01JSbkCKCpwSceHUJBi3aSaP/events")
+        #expect(url.query?.contains("exclude_types=assistant") == true)
+        #expect(url.query?.contains("exclude_types=system") == false)
+        #expect(CloudTasks.eventsURL(sessionId: "../x") == nil)
+        #expect(CloudTasks.eventsURL(sessionId: "a/b") == nil)
+    }
+}
+
+@MainActor
+struct CloudAgentLabelTests {
+    @Test func workingCloudRowShowsItsSubagents() {
+        let store = SessionStore()
+        var c = CloudSession(id: "cse_1", title: "Loop", state: .working, status: "inspecting hunt", lastEventAt: Date(), archived: false)
+        c.agents = 21
+        store.syncCloud([c], now: Date())
+        #expect(store.sessions[0].status == "21 subagents")
+        c.agents = 0
+        store.syncCloud([c], now: Date())
+        #expect(store.sessions[0].status == "inspecting hunt")
+        c.agents = 3
+        c.state = .question
+        c.status = "Waiting for you"
+        store.syncCloud([c], now: Date())
+        #expect(store.sessions[0].status == "Waiting for you")
+    }
+}

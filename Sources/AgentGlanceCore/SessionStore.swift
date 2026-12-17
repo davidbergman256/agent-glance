@@ -365,7 +365,8 @@ public final class SessionStore {
                 dismissedCloud[c.id] = nil
                 dirty = true
             }
-            let status = Self.truncate(c.status)
+            // A working session running subagents says how many, as a local one does.
+            let status = Self.truncate(c.state == .working && (c.agents ?? 0) > 0 ? Self.agentLabel(c.agents ?? 0) : c.status)
             if let i = index {
                 var s = sessions[i]
                 s.title = c.title

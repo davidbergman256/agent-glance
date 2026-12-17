@@ -101,6 +101,26 @@ struct BackgroundTasksTests {
         #expect(scan.journals.isEmpty && scan.workflowRuns.isEmpty)
     }
 
+    /// A stopped run (the session moved to the cloud) gets no notice; its state file ends it.
+    @Test func workflowWhoseStateFileSaysKilledIsOver() throws {
+        let path = try file([workflow("w1", run: "wf_1")])
+        let base = (path as NSString).deletingPathExtension
+        let dir = base + "/subagents/workflows/wf_1"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: base + "/workflows", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let started = (1...9).map { line(["type": "started", "agentId": "a\($0)"]) }
+        try (started.joined(separator: "\n") + "\n").write(toFile: dir + "/journal.jsonl", atomically: true, encoding: .utf8)
+        var scan = BackgroundTasks.Scan()
+        let before = launchTime.addingTimeInterval(-60)
+        BackgroundTasks.update(&scan, path: path)
+        #expect(BackgroundTasks.counts(scan, processStartedAt: before) == (9, 0))
+        try #"{"runId":"wf_1","status":"killed","agentCount":9}"#.write(toFile: base + "/workflows/wf_1.json", atomically: true, encoding: .utf8)
+        BackgroundTasks.update(&scan, path: path)
+        #expect(BackgroundTasks.counts(scan, processStartedAt: before) == (0, 0))
+        #expect(scan.finished.contains("w1"))
+    }
+
     @Test func workflowRunIdThatLeavesItsFolderIsIgnored() throws {
         let path = try file([workflow("w1", run: "../../x")])
         var scan = BackgroundTasks.Scan()

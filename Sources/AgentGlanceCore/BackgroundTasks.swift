@@ -51,7 +51,15 @@ public enum BackgroundTasks {
         }
         scan.offset = offset
 
-        let folder = (path as NSString).deletingPathExtension + "/subagents/workflows/"
+        let base = (path as NSString).deletingPathExtension
+        let folder = base + "/subagents/workflows/"
+        // A run that was stopped (or whose session moved elsewhere) can end without a notice
+        // in the transcript; Claude Code writes `workflows/<runId>.json` when a run ends.
+        for (id, run) in scan.workflowRuns where scan.running[id] != nil && isPlainName(run)
+            && runEnded(statePath: base + "/workflows/" + run + ".json") {
+            scan.running[id] = nil
+            scan.finished.insert(id)
+        }
         for id in Array(scan.workflowRuns.keys) where scan.running[id] == nil {
             scan.workflowRuns[id] = nil
             scan.journals[id] = nil
@@ -67,6 +75,15 @@ public enum BackgroundTasks {
             journal.offset = at
             scan.journals[id] = journal
         }
+    }
+
+    /// The run's state file exists with a final status (`completed`, `killed`, `failed`…).
+    static func runEnded(statePath: String) -> Bool {
+        // Unreadable (being written): asked again on the next sweep.
+        guard let data = FileManager.default.contents(atPath: statePath),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let status = obj["status"] as? String else { return false }
+        return status != "running" && status != "pending"
     }
 
     /// A run id used as a folder name: nothing that could leave the workflows folder.

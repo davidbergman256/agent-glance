@@ -10,6 +10,9 @@ public struct CloudSession: Sendable, Equatable {
     public var lastEventAt: Date
     /// Archived (closed in the Claude app or on the web).
     public var archived: Bool
+    /// Subagents running in it (Workflow agents and background agents), from its events; nil
+    /// when not looked up.
+    public var agents: Int?
 }
 
 public enum CloudSessions {
@@ -47,6 +50,75 @@ public enum CloudSessions {
         return CloudSession(id: id, title: title, state: state, status: status,
                             lastEventAt: stamp.flatMap(ISODate.parse) ?? .distantPast,
                             archived: row["status"] as? String == "archived")
+    }
+}
+
+/// The subagents running in a cloud session, read from its newest events
+/// (`GET /v1/code/sessions/<id>/events`, newest first, system messages only). Each event is
+/// `{created_at, payload}` and `payload` is the session's own message:
+/// - `task_progress` with `workflow_progress`: a full snapshot of a Workflow run (`task_id`),
+///   one `workflow_agent` entry per agent, `state` `start` or `progress` while it runs and
+///   `done` after;
+/// - `task_started` (`task_type` `local_agent`, `is_backgrounded`): a background subagent;
+/// - `task_notification`, or `task_updated` with a final `patch.status`: the task ended.
+public enum CloudTasks {
+    /// Every message type but `system`, as the Claude app names them, so the page holds only
+    /// the task events.
+    static let otherTypes = ["user", "assistant", "stream_event", "tool_progress", "tool_use_summary",
+                             "control_request", "control_response", "keep_alive", "thinking_trace",
+                             "compaction", "transcript", "env_manager_log"]
+    public static let pageSize = 100
+
+    public static func eventsURL(sessionId: String) -> URL? {
+        // Session ids are letters, digits, `_` and `-`; anything else is refused, not encoded.
+        guard !sessionId.isEmpty, sessionId.unicodeScalars.allSatisfy({
+            ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "_" || $0 == "-"
+        }) else { return nil }
+        let id = sessionId
+        let excluded = otherTypes.map { "&exclude_types=\($0)" }.joined()
+        return URL(string: "https://api.anthropic.com/v1/code/sessions/\(id)/events?limit=\(pageSize)&sort_order=desc" + excluded)
+    }
+
+    static let runningStates: Set<String> = ["start", "progress"]
+    static let liveTaskStatuses: Set<String> = ["running", "pending"]
+
+    /// Subagents running, from one page of events, newest first. Nil when the page isn't
+    /// recognized. Only what the page shows counts: a task that started before it is missed.
+    public static func runningAgents(eventsPage data: Data) -> Int? {
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let events = root["data"] as? [[String: Any]] else { return nil }
+        var ended: Set<String> = []
+        var seen: Set<String> = []
+        var agents = 0
+        for event in events {
+            guard let m = event["payload"] as? [String: Any], m["type"] as? String == "system",
+                  let task = m["task_id"] as? String else { continue }
+            switch m["subtype"] as? String {
+            case "task_notification":
+                ended.insert(task)
+            case "task_updated":
+                if let status = (m["patch"] as? [String: Any])?["status"] as? String, !liveTaskStatuses.contains(status) {
+                    ended.insert(task)
+                }
+            case "task_progress":
+                guard let list = m["workflow_progress"] as? [[String: Any]],
+                      !ended.contains(task), seen.insert(task).inserted else { continue }
+                // At least one while the run itself goes on (between stages).
+                agents += max(1, list.filter { entry in
+                    entry["type"] as? String == "workflow_agent"
+                        && runningStates.contains(entry["state"] as? String ?? "")
+                        && (entry["error"] == nil || entry["error"] is NSNull)
+                }.count)
+            case "task_started":
+                let type = m["task_type"] as? String
+                let counts = type == "local_workflow" || (type == "local_agent" && m["is_backgrounded"] as? Bool == true)
+                guard counts, !ended.contains(task), seen.insert(task).inserted else { continue }
+                agents += 1
+            default:
+                continue
+            }
+        }
+        return agents
     }
 }
 

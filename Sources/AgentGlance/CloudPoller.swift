@@ -88,6 +88,7 @@ actor CloudClient {
         generation += 1
         token = nil
         org = nil
+        agentCounts = [:]
     }
 
     func list() async -> Result<[CloudSession], CloudProblem> {
@@ -112,7 +113,7 @@ actor CloudClient {
         case .accepted(let result, let login):
             if generation == started, !Task.isCancelled { token = login }
             switch result {
-            case .success(let rows): return .success(rows)
+            case .success(let rows): return .success(await withAgentCounts(rows, token: login, org: org))
             case .failure(.unauthorized): return .failure(CloudProblem(message: "Cloud: login refused", status: 401))
             case .failure(.http(let code)): return .failure(CloudProblem(message: "Cloud: HTTP \(code)", status: code))
             case .failure(.unrecognized): return .failure(CloudProblem(message: "Cloud: unrecognized response", status: 200))
@@ -121,6 +122,43 @@ actor CloudClient {
                 return .failure(CloudProblem(message: "Cloud: rate limited, retrying", status: 429, retryAfter: after))
             }
         }
+    }
+
+    /// Subagent counts per working session and when each was read: re-read at most every
+    /// `agentsRefresh`, so a busy session costs one small extra request every few seconds.
+    private var agentCounts: [String: (at: Date, agents: Int?)] = [:]
+    static let agentsRefresh: TimeInterval = 5
+
+    /// Adds how many subagents each working session runs (from its newest events). A failed
+    /// read keeps the last count; sessions no longer working are forgotten.
+    private func withAgentCounts(_ rows: [CloudSession], token: String, org: String) async -> [CloudSession] {
+        let working = Set(rows.filter { $0.state == .working && !$0.archived }.map(\.id))
+        agentCounts = agentCounts.filter { working.contains($0.key) }
+        var out = rows
+        for i in out.indices where working.contains(out[i].id) {
+            let id = out[i].id
+            if let cached = agentCounts[id], Date().timeIntervalSince(cached.at) < Self.agentsRefresh {
+                out[i].agents = cached.agents
+                continue
+            }
+            let fresh = await fetchAgents(sessionId: id, token: token, org: org)
+            let agents = fresh ?? agentCounts[id]?.agents
+            agentCounts[id] = (Date(), agents)
+            out[i].agents = agents
+        }
+        return out
+    }
+
+    private func fetchAgents(sessionId: String, token: String, org: String) async -> Int? {
+        guard let url = CloudTasks.eventsURL(sessionId: sessionId) else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        request.setValue(org, forHTTPHeaderField: "x-organization-uuid")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return CloudTasks.runningAgents(eventsPage: data)
     }
 
     private enum FetchError: Error { case unauthorized, rateLimited(TimeInterval?), http(Int), unrecognized, offline }
