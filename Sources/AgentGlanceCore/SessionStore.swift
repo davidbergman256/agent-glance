@@ -9,6 +9,8 @@ public final class SessionStore {
     /// Cloud sessions closed by hand, with the activity time they had. One comes back only
     /// when it has new activity.
     public private(set) var dismissedCloud: [String: Date] = [:]
+    private var dismissedCodex: [String: Date] = [:]
+    @ObservationIgnored private var missingWriters: Set<SessionKey> = []
     /// When cloud sessions were first followed (this boot). Older cloud sessions are only
     /// added while they actively run.
     public private(set) var cloudSince: Date?
@@ -31,12 +33,13 @@ public final class SessionStore {
 
     public var snapshot: Persistence.Snapshot {
         Persistence.Snapshot(bootTime: Persistence.bootTime(), sessions: sessions, dismissedCloud: dismissedCloud,
-                             cloudSince: cloudSince)
+                             cloudSince: cloudSince, dismissedCodex: dismissedCodex)
     }
 
     public func restore(_ snapshot: Persistence.Snapshot) {
         sessions = snapshot.sessions
         dismissedCloud = snapshot.dismissedCloud
+        dismissedCodex = snapshot.dismissedCodex
         cloudSince = snapshot.cloudSince
     }
 
@@ -57,6 +60,7 @@ public final class SessionStore {
         let current = index.map { sessions[$0] }
         if let current, !Self.accepts(e, for: current) { return }
         guard let next = Self.transition(e, current: current) else { return }
+        if e.source == .codex { dismissedCodex[key.id] = nil }
         var s = current ?? Session(key: key, title: Titles.standIn(prompt: nil, cwd: e.cwd, source: e.source),
                                    state: next.state, status: "", updatedAt: now)
         Self.apply(e, next: next, to: &s, isNew: current == nil, now: now)
@@ -87,6 +91,7 @@ public final class SessionStore {
             if let cwd = e.cwd, !cwd.isEmpty { s.cwd = cwd }
             if let pid = e.pid {
                 if let previous = s.pid, previous != pid {
+                    s.codexWriter = nil
                     s.backgroundAgents = nil
                     s.backgroundCommands = nil
                     s.inBackground = nil
@@ -339,8 +344,9 @@ public final class SessionStore {
     }
 
     /// Include finished turns. A live, idle session may exit hours after its last Stop.
-    public func reconcileProcesses(now: Date, startTime: (Int32) -> Date? = SessionProcesses.startTime) {
+    public func reconcileProcesses(now: Date, source: Source? = nil, startTime: (Int32) -> Date? = SessionProcesses.startTime) {
         for row in sessions where row.key.source.usesHooks && row.pid != nil {
+            if let source, row.key.source != source { continue }
             if row.processStatus(startTime: startTime) == .ended { processEnded(row.key, now: now) }
         }
     }
@@ -364,8 +370,69 @@ public final class SessionStore {
     public func dismiss(_ key: SessionKey) {
         guard let i = sessions.firstIndex(where: { $0.key == key }) else { return }
         if key.source == .cloud { dismissedCloud[key.id] = sessions[i].cloudActivity ?? sessions[i].updatedAt }
+        if key.source == .codex { dismissedCodex[key.id] = max(Date(), sessions[i].updatedAt) }
         sessions.remove(at: i)
         changed()
+    }
+
+    /// Merge by thread ID. Hooks carry richer detail, so only a newer turn boundary
+    /// may change the state. Merely finding the same open file isn't a new event.
+    public func syncCodex(_ snapshot: CodexRollouts.Snapshot, now: Date) {
+        for event in snapshot.activity {
+            let key = SessionKey(source: .codex, id: event.id)
+            guard event.date > (dismissedCodex[event.id] ?? .distantPast) else { continue }
+            let index = sessions.firstIndex { $0.key == key }
+            let existing = index.map { sessions[$0] }
+            // Desktop Codex can reopen an idle file from days ago on startup.
+            if existing == nil, event.state != .unknown, now.timeIntervalSince(event.date) > 30 * 60 { continue }
+            var row = existing ?? Session(key: key, title: Titles.standIn(prompt: nil, cwd: nil, source: .codex),
+                                          state: .working, status: "Working", updatedAt: event.date)
+            if existing == nil || event.date > row.updatedAt {
+                // An inferred mid-turn item in a bounded tail cannot override
+                // richer hook state. Only a real start clears a pending prompt.
+                if let start = event.startedAt, existing == nil || start > row.updatedAt {
+                    row.finish("Working", at: start)
+                    row.state = .working
+                    row.turnStartedAt = start
+                }
+                if row.state == .ended { continue }
+                switch event.state {
+                case .unknown:
+                    if existing == nil { row.turnStartedAt = event.date }
+                case .ended:
+                    if !row.state.needsUser && !row.isHalted { Self.completeTurn(&row, now: event.date) }
+                case .interrupted: row.finish("Stopped", at: event.date)
+                case .usageLimit(let message):
+                    row.finish(Halt.usageLimit.status, halt: .usageLimit, detail: message, at: event.date)
+                case .failed(let message):
+                    row.finish(Halt.error.status, halt: .error, detail: message, at: event.date)
+                }
+            } else if row.state == .ended || (row.pid != nil && row.pid != event.writer.pid) {
+                continue
+            }
+            row.pid = event.writer.pid
+            row.pidStartedAt = event.writer.start
+            row.transcriptPath = event.writer.path
+            row.codexWriter = true
+            if let index {
+                update(index) { $0 = row }
+            } else {
+                dismissedCodex[event.id] = nil
+                sessions.append(row)
+                changed()
+            }
+        }
+
+        // Require two successful inspections. A transient failure to read a file
+        // descriptor or a brief reopen should not end a thread.
+        var missing: Set<SessionKey> = []
+        for row in sessions where row.codexWriter == true {
+            guard let pid = row.pid, snapshot.inspected.contains(pid), let path = row.transcriptPath,
+                  !snapshot.openPaths.contains(path) else { continue }
+            if missingWriters.contains(row.key) { processEnded(row.key, now: now) }
+            else { missing.insert(row.key) }
+        }
+        missingWriters = missing
     }
 
     /// Merges a fresh cloud listing. A cloud session is added while it runs, or once it has

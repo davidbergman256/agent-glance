@@ -20,7 +20,7 @@ enum ConsentPrompt {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let claude = option("Claude Code", caption: "Adds hooks to ~/.claude/settings.json.",
                             on: found(home.appendingPathComponent(".claude"), app: claudeAppId))
-        let codex = option("Codex", caption: "Adds hooks to ~/.codex/hooks.json. Codex asks you to trust them once.",
+        let codex = option("Codex", caption: "Adds hooks to ~/.codex/hooks.json and follows open local session logs.",
                            on: found(home.appendingPathComponent(".codex"), app: codexAppId))
         let usage = option("Show plan usage limits", caption: """
             Reads your Claude and Codex login on this Mac and asks api.anthropic.com and chatgpt.com \

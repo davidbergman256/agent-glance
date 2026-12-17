@@ -108,7 +108,8 @@ final class StatusItemController: NSObject {
             entry.representedObject = source.rawValue
             entry.subtitle = SourceHealth.subtitle(
                 source: source, enabled: enabled, hooksCurrent: enabled ? app?.hooksCurrent(source) ?? true : true,
-                lastEventAt: model.lastEventAt[source], cloudProblem: model.cloudProblem)
+                lastEventAt: model.lastEventAt[source], cloudProblem: model.cloudProblem,
+                followingCodexLogs: model.store.sessions.contains { $0.codexWriter == true })
         }
         add(menu, "Show usage limits", #selector(toggleUsageLimits), on: model.showUsageLimits)
         menu.addItem(.separator())

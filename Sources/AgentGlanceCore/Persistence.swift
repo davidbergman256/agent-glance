@@ -11,13 +11,16 @@ public enum Persistence {
         public var sessions: [Session]
         /// Cloud sessions closed by hand, with the activity time they were closed at.
         public var dismissedCloud: [String: Date]
+        public var dismissedCodex: [String: Date]
         /// When cloud sessions were first followed since this boot.
         public var cloudSince: Date?
 
-        public init(bootTime: Double, sessions: [Session], dismissedCloud: [String: Date], cloudSince: Date? = nil) {
+        public init(bootTime: Double, sessions: [Session], dismissedCloud: [String: Date], cloudSince: Date? = nil,
+                    dismissedCodex: [String: Date] = [:]) {
             self.bootTime = bootTime
             self.sessions = sessions
             self.dismissedCloud = dismissedCloud
+            self.dismissedCodex = dismissedCodex
             self.cloudSince = cloudSince
         }
 
@@ -27,6 +30,7 @@ public enum Persistence {
             bootTime = try c.decode(Double.self, forKey: .bootTime)
             sessions = ((try? c.decode([Lenient<Session>].self, forKey: .sessions)) ?? []).compactMap(\.value)
             dismissedCloud = (try? c.decodeIfPresent([String: Date].self, forKey: .dismissedCloud)) ?? [:]
+            dismissedCodex = (try? c.decodeIfPresent([String: Date].self, forKey: .dismissedCodex)) ?? [:]
             cloudSince = try? c.decodeIfPresent(Date.self, forKey: .cloudSince)
         }
     }

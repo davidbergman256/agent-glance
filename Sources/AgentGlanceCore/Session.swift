@@ -85,6 +85,8 @@ public struct Session: Identifiable, Sendable, Equatable, Codable {
     /// The agent's process (from the hook) and when it started, to notice it ending.
     public var pid: Int32?
     public var pidStartedAt: Date?
+    /// A Codex server can close just this thread while its process stays alive.
+    public var codexWriter: Bool?
 
     /// Subagents running now, foreground and async.
     public var runningAgents: Int { (foregroundAgents ?? 0) + (backgroundAgents ?? 0) }
@@ -118,6 +120,7 @@ public struct Session: Identifiable, Sendable, Equatable, Codable {
         state = .ended
         pid = nil
         pidStartedAt = nil
+        codexWriter = nil
         backgroundAgents = nil
         backgroundCommands = nil
         turnStartedAt = nil
@@ -186,6 +189,7 @@ extension Session {
         pendingAsk = get(.pendingAsk)
         pid = get(.pid)
         pidStartedAt = get(.pidStartedAt)
+        codexWriter = get(.codexWriter)
         // Older versions persisted a closed process as a green "done" row.
         if state == .done, status == "Ended" { endProcess(at: updatedAt) }
         if key.source == .cloud, state == .done || state == .question, CloudSessions.isLimitNotice(status) {

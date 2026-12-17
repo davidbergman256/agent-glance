@@ -51,6 +51,7 @@ No telemetry or account. Network use, all optional:
 | `api.github.com` | Daily update check (on by default), or Check for Updates… |
 
 - **Logins:** borrowed read-only from what Claude Code (keychain item `Claude Code-credentials`, or the Claude app's processes) and Codex (`~/.codex/auth.json`) already store. They're never saved, and each is sent only to its own provider. Nothing is read until you enable a feature that needs it.
+- **Codex session tracking** reads turn changes from logs that Codex has open for writing under `~/.codex/sessions`, plus thread names from `~/.codex/session_index.jsonl`. This works locally when Codex is enabled, even with usage limits off.
 - **Files it writes:**
   - its own entries in `~/.claude/settings.json` and `~/.codex/hooks.json`. The file is re-serialized with sorted keys, and the first change leaves a `.agentglance-bak` copy next to it (or next to a symlink's target).
   - `~/Library/Application Support/AgentGlance/` (mode 0700)
@@ -62,7 +63,7 @@ Agent Glance is unofficial and not affiliated with Anthropic or OpenAI. It relie
 ## Troubleshooting
 
 - **No rows:** check the source's status line in the menu ("Hooks need repair" → click it). Already-running CLI sessions may need a restart.
-- **No Codex rows:** approve the hooks in Codex.
+- **No Codex rows** — check that Codex is enabled in the menu. Active local threads should appear within a few seconds. Approve the hooks when Codex asks for permission so Agent Glance can also show tool and approval details.
 - **Dictation or ⌘-click broke after an update:** remove Agent Glance from Privacy & Security → Accessibility and add it back.
 - **"isn't valid JSON":** fix the settings file (also fires if `hooks` isn't an object or an event it hooks isn't a list).
 - **Glass rendering issues:** `defaults write com.agentglance.app plainGlass -bool true`, then relaunch.

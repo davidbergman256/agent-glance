@@ -288,22 +288,26 @@ public enum SessionProcesses {
     /// the process table directly (no `ps`); only matching processes have their arguments read.
     static func processes(named processName: String,
                           keepingEnvironment names: Set<String>) -> [(args: ProcessArguments, start: Date)] {
+        pids(named: processName).compactMap { pid in
+            guard let args = arguments(pid, keepingEnvironment: names), let start = startTime(pid: pid) else { return nil }
+            return (args, start)
+        }
+    }
+
+    /// Looking for open transcripts needs just the PID, never arguments or environment.
+    static func pids(named processName: String) -> [pid_t] {
         let count = proc_listallpids(nil, 0)
         guard count > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(count) + 64)
         let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
         guard n > 0 else { return [] }
-        var out: [(ProcessArguments, Date)] = []
         let wanted = Array(processName.utf8)
         var name = [UInt8](repeating: 0, count: 64)
-        for pid in pids.prefix(Int(n)) where pid > 0 {
+        return pids.prefix(Int(n)).filter { pid in
+            guard pid > 1 else { return false }
             let length = Int(proc_name(pid, &name, UInt32(name.count)))
-            guard length == wanted.count, name.prefix(length).elementsEqual(wanted),
-                  let args = arguments(pid, keepingEnvironment: names) else { continue }
-            guard let start = startTime(pid: pid) else { continue }
-            out.append((args, start))
+            return length == wanted.count && name.prefix(length).elementsEqual(wanted)
         }
-        return out
     }
 
     /// When a process started, or nil when there is no such process.

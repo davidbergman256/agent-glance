@@ -8,10 +8,11 @@ public enum SourceHealth {
     /// Nil for a source that is off. `hooksCurrent` is ignored for cloud, which has no hooks;
     /// its line is the cloud poller's problem, if any.
     public static func subtitle(source: Source, enabled: Bool, hooksCurrent: Bool, lastEventAt: Date?,
-                                cloudProblem: String? = nil, now: Date = Date()) -> String? {
+                                cloudProblem: String? = nil, followingCodexLogs: Bool = false, now: Date = Date()) -> String? {
         guard enabled else { return nil }
         if source == .cloud { return cloudProblem }
         guard hooksCurrent else { return needsRepair }
+        if source == .codex && followingCodexLogs && lastEventAt == nil { return "Following local session logs" }
         guard let lastEventAt else {
             return source == .codex ? "No events yet — approve the hooks in Codex" : "No events yet"
         }

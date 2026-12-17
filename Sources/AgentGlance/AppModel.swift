@@ -39,6 +39,8 @@ final class AppModel {
 
     @ObservationIgnored private var server: EventSocketServer?
     @ObservationIgnored private var maintenanceTimer: Timer?
+    @ObservationIgnored private var rollouts = CodexRollouts()
+    @ObservationIgnored private var scanningCodex = false
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private let watchers = TranscriptWatchers()
@@ -76,7 +78,7 @@ final class AppModel {
         cloud.onProblem = { [weak self] problem in self?.cloudProblem = problem }
         // Credentialed work waits for the user's answer to the first-run question.
         if enabledSources.contains(.cloud) && AppSettings.consentRecorded { cloud.start() }
-        // With usage limits off nothing is fetched or read at all, the Codex logs included.
+        // Usage polling is independent of local session tracking.
         usagePoller.sources = { [weak self] in
             guard let self, self.showUsageLimits else { return [] }
             return self.enabledSources
@@ -408,6 +410,31 @@ final class AppModel {
         }
     }
 
+    private func sweepCodex() {
+        guard consentRecorded, enabledSources.contains(.codex), !scanningCodex else { return }
+        scanningCodex = true
+        let previous = rollouts
+        Task.detached(priority: .utility) {
+            var reader = previous
+            let snapshot = reader.scan()
+            let updated = reader
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.scanningCodex = false
+                guard !self.stopped, self.enabledSources.contains(.codex) else { return }
+                self.rollouts = updated
+                self.store.syncCodex(snapshot, now: Date())
+                // A resumed thread may already have a new host after a relaunch.
+                // Attach it before expiring rows which refer to the old process.
+                self.store.reconcileProcesses(now: Date(), source: .codex)
+                if snapshot.hasActivity && !self.codexHasEvents { self.codexHasEvents = true }
+                for s in self.store.sessions where s.codexWriter == true && !s.titleIsFinal {
+                    self.refreshTitle(s.key, transcriptPath: s.transcriptPath)
+                }
+            }
+        }
+    }
+
     /// Every 2 s: keep the socket alive, and catch turns that ended or were stopped without a
     /// hook reaching the app (Esc, a denied permission, or the app wasn't running at the time).
     /// Every minute it also re-reads unfinished titles, in case a file event was missed.
@@ -420,11 +447,16 @@ final class AppModel {
                 refreshTitle(s.key, transcriptPath: s.transcriptPath, throttle: false)
             }
         }
-        store.reconcileProcesses(now: Date())
+        if consentRecorded && enabledSources.contains(.codex) {
+            store.reconcileProcesses(now: Date(), source: .claude)
+            sweepCodex()
+        } else {
+            store.reconcileProcesses(now: Date())
+        }
         sweepBackgroundTasks()
         let now = Date()
         let candidates = store.sessions.filter {
-            $0.key.source.usesHooks && $0.state != .ended && !$0.isHalted && $0.transcriptPath != nil && $0.inBackground != true
+            $0.key.source.usesHooks && $0.codexWriter != true && $0.state != .ended && !$0.isHalted && $0.transcriptPath != nil && $0.inBackground != true
                 && now.timeIntervalSince($0.updatedAt) > Self.quietBeforeCheck
         }
         let live = Set(candidates.map(\.key))
