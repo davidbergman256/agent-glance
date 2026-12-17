@@ -51,6 +51,64 @@ struct BackgroundTasksTests {
         #expect(scan.running.isEmpty)
     }
 
+    func workflow(_ id: String, run: String) -> String {
+        line(["type": "user", "timestamp": "2026-12-11T14:45:00.000Z",
+              "toolUseResult": ["status": "async_launched", "taskId": id, "taskType": "local_workflow",
+                                "workflowName": "triage", "runId": run]])
+    }
+
+    /// A Workflow with 20 agents launched, 12 through, is 8 subagents, not 1.
+    @Test func workflowCountsTheAgentsItsJournalShowsRunning() throws {
+        let path = try file([workflow("w1", run: "wf_393a8c45-852"), bash("b1")])
+        let dir = (path as NSString).deletingPathExtension + "/subagents/workflows/wf_393a8c45-852"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: (path as NSString).deletingPathExtension) }
+        let journal = dir + "/journal.jsonl"
+        var lines = [line(["type": "launched"])]
+        lines += (1...20).map { line(["type": "started", "agentId": "a\($0)", "label": "hunt"]) }
+        lines += (1...11).map { line(["type": "result", "agentId": "a\($0)", "result": ["ok": true]]) }
+        lines.append(line(["type": "error", "agentId": "a12", "error": "boom"]))
+        try (lines.joined(separator: "\n") + "\n").write(toFile: journal, atomically: true, encoding: .utf8)
+
+        var scan = BackgroundTasks.Scan()
+        BackgroundTasks.update(&scan, path: path)
+        let before = launchTime.addingTimeInterval(-60)
+        #expect(BackgroundTasks.counts(scan, processStartedAt: before) == (8, 1))
+
+        // More agents finish: only the appended lines are read.
+        let h = FileHandle(forWritingAtPath: journal)!
+        h.seekToEndOfFile()
+        h.write(Data(((13...19).map { line(["type": "result", "agentId": "a\($0)"]) }.joined(separator: "\n") + "\n").utf8))
+        try h.close()
+        BackgroundTasks.update(&scan, path: path)
+        #expect(BackgroundTasks.counts(scan, processStartedAt: before) == (1, 1))
+
+        // All through but the run itself not finished (between stages): still one.
+        let h2 = FileHandle(forWritingAtPath: journal)!
+        h2.seekToEndOfFile()
+        h2.write(Data((line(["type": "result", "agentId": "a20"]) + "\n").utf8))
+        try h2.close()
+        BackgroundTasks.update(&scan, path: path)
+        #expect(BackgroundTasks.counts(scan, processStartedAt: before) == (1, 1))
+
+        // Its notice ends it and drops the journal.
+        let t = FileHandle(forWritingAtPath: path)!
+        t.seekToEndOfFile()
+        t.write(Data((notice("w1") + "\n").utf8))
+        try t.close()
+        BackgroundTasks.update(&scan, path: path)
+        #expect(BackgroundTasks.counts(scan, processStartedAt: before) == (0, 1))
+        #expect(scan.journals.isEmpty && scan.workflowRuns.isEmpty)
+    }
+
+    @Test func workflowRunIdThatLeavesItsFolderIsIgnored() throws {
+        let path = try file([workflow("w1", run: "../../x")])
+        var scan = BackgroundTasks.Scan()
+        BackgroundTasks.update(&scan, path: path)
+        #expect(scan.journals.isEmpty)
+        #expect(BackgroundTasks.counts(scan, processStartedAt: launchTime.addingTimeInterval(-60)) == (1, 0))
+    }
+
     @Test func failedAndStoppedTasksCountAsFinished() throws {
         var scan = BackgroundTasks.Scan()
         BackgroundTasks.update(&scan, path: try file([bash("b1"), agent("a1"), notice("b1", "failed"), notice("a1", "stopped")]))

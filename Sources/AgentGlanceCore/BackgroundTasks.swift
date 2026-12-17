@@ -17,7 +17,23 @@ public enum BackgroundTasks {
         public var finished: Set<String> = []
         /// Bytes of the transcript already read (always at a line boundary).
         public var offset: UInt64 = 0
+        /// Workflow task id → its run id (names the folder its journal is in).
+        public var workflowRuns: [String: String] = [:]
+        /// Workflow task id → what its journal has shown, for the ones still running.
+        public var journals: [String: Journal] = [:]
         public init() {}
+    }
+
+    /// A Workflow run's `journal.jsonl`: one `started` line per agent it launches and one line
+    /// (`result`, or an error) naming the same `agentId` when that agent is through. Agents
+    /// still queued behind the concurrency cap aren't in it yet.
+    public struct Journal: Sendable, Equatable {
+        public var started: Set<String> = []
+        public var ended: Set<String> = []
+        public var offset: UInt64 = 0
+        public init() {}
+        /// Agents started and not yet through.
+        public var running: Int { started.subtracting(ended).count }
     }
 
     /// A transcript seen for the first time is read from at most this far before its end
@@ -25,41 +41,88 @@ public enum BackgroundTasks {
     public static let firstReadLimit: UInt64 = 32 << 20
     public static let chunk = 4 << 20
 
-    /// Reads the lines appended since `scan.offset` and updates the scan.
+    /// Reads the lines appended since `scan.offset` and updates the scan, then the journals
+    /// of the Workflow runs still running (in `<transcript>/subagents/workflows/<runId>/`).
     public static func update(_ scan: inout Scan, path: String, firstReadLimit: UInt64 = firstReadLimit, chunk: Int = chunk) {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return }
+        var offset = scan.offset
+        if !readLines(path: path, offset: &offset, firstReadLimit: firstReadLimit, chunk: chunk, { apply(line: $0, to: &scan) }) {
+            scan = Scan()  // rewritten or truncated: start over
+            readLines(path: path, offset: &offset, firstReadLimit: firstReadLimit, chunk: chunk) { apply(line: $0, to: &scan) }
+        }
+        scan.offset = offset
+
+        let folder = (path as NSString).deletingPathExtension + "/subagents/workflows/"
+        for id in Array(scan.workflowRuns.keys) where scan.running[id] == nil {
+            scan.workflowRuns[id] = nil
+            scan.journals[id] = nil
+        }
+        for (id, run) in scan.workflowRuns where scan.running[id] != nil && isPlainName(run) {
+            let journalPath = folder + run + "/journal.jsonl"
+            var journal = scan.journals[id] ?? Journal()
+            var at = journal.offset
+            if !readLines(path: journalPath, offset: &at, firstReadLimit: .max, chunk: chunk, { apply(journalLine: $0, to: &journal) }) {
+                journal = Journal()
+                readLines(path: journalPath, offset: &at, firstReadLimit: .max, chunk: chunk) { apply(journalLine: $0, to: &journal) }
+            }
+            journal.offset = at
+            scan.journals[id] = journal
+        }
+    }
+
+    /// A run id used as a folder name: nothing that could leave the workflows folder.
+    static func isPlainName(_ s: String) -> Bool {
+        !s.isEmpty && s != "." && s != ".." && !s.contains("/") && !s.contains("\0")
+    }
+
+    /// One journal line: `started` adds its agent; any other line naming an agent ends it.
+    static func apply(journalLine line: Data, to journal: inout Journal) {
+        guard line.range(of: Data(#""agentId""#.utf8)) != nil,
+              let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+              let agent = obj["agentId"] as? String, let type = obj["type"] as? String else { return }
+        if type == "started" { journal.started.insert(agent) } else { journal.ended.insert(agent) }
+    }
+
+    /// Calls `body` with each complete line after `offset` and moves `offset` past them (a
+    /// last line still being written waits for the next call). Returns false, reading
+    /// nothing, when the file is shorter than `offset` (rewritten or truncated). A file seen
+    /// for the first time is read from at most `firstReadLimit` before its end. A missing
+    /// file reads as empty.
+    @discardableResult
+    static func readLines(path: String, offset: inout UInt64, firstReadLimit: UInt64, chunk: Int, _ body: (Data) -> Void) -> Bool {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return true }
         defer { try? handle.close() }
         let size = (try? handle.seekToEnd()) ?? 0
-        if size < scan.offset { scan = Scan() }  // rewritten or truncated: start over
+        if size < offset { offset = 0; return false }
         // Starting mid-file: skip to the first whole line.
         var midLine = false
-        if scan.offset == 0, size > firstReadLimit {
-            scan.offset = size - firstReadLimit
+        if offset == 0, size > firstReadLimit {
+            offset = size - firstReadLimit
             midLine = true
         }
-        while scan.offset < size {
-            try? handle.seek(toOffset: scan.offset)
-            guard let data = try? handle.read(upToCount: chunk), !data.isEmpty else { return }
+        while offset < size {
+            try? handle.seek(toOffset: offset)
+            guard let data = try? handle.read(upToCount: chunk), !data.isEmpty else { return true }
             if midLine {
                 // Move to just past the line's end, then read on from there.
                 if let newline = data.firstIndex(of: 0x0A) {
-                    scan.offset += UInt64(newline - data.startIndex + 1)
+                    offset += UInt64(newline - data.startIndex + 1)
                     midLine = false
                 } else {
-                    scan.offset += UInt64(data.count)
+                    offset += UInt64(data.count)
                 }
                 continue
             }
             guard let lastNewline = data.lastIndex(of: 0x0A) else {
-                if scan.offset + UInt64(data.count) >= size { return }  // the last line is still being written
-                scan.offset += UInt64(data.count)  // one line longer than a whole chunk: skip it
+                if offset + UInt64(data.count) >= size { return true }  // the last line is still being written
+                offset += UInt64(data.count)  // one line longer than a whole chunk: skip it
                 midLine = true
                 continue
             }
             let complete = data[data.startIndex...lastNewline]
-            scan.offset += UInt64(complete.count)
-            for line in complete.split(separator: 0x0A) { apply(line: Data(line), to: &scan) }
+            offset += UInt64(complete.count)
+            for line in complete.split(separator: 0x0A) { body(Data(line)) }
         }
+        return true
     }
 
     static let launchMarkers = [Data(#""backgroundTaskId""#.utf8), Data(#""async_launched""#.utf8)]
@@ -81,6 +144,9 @@ public enum BackgroundTasks {
             if let id, !scan.finished.contains(id) {
                 scan.running[id] = (obj["timestamp"] as? String).flatMap(ISODate.parse) ?? Date()
                 if result["backgroundTaskId"] == nil { scan.agents.insert(id) }
+                if let run = result["runId"] as? String, result["taskType"] as? String == "local_workflow" {
+                    scan.workflowRuns[id] = run
+                }
             }
         }
         if isNotice {
@@ -113,14 +179,17 @@ public enum BackgroundTasks {
     }
 
 
-    /// Tasks still running, split into async subagents and background commands: launched
-    /// after the session's current process started (a task from an earlier process died with
-    /// it) and with no completion notice. With no live process for the session, nothing is.
+    /// Tasks still running, split into subagents and background commands: launched after the
+    /// session's current process started (a task from an earlier process died with it) and
+    /// with no completion notice. With no live process for the session, nothing is. A
+    /// Workflow run counts as the agents its journal shows running (at least one while the
+    /// run itself is: between stages, or before its journal is readable).
     public static func counts(_ scan: Scan, processStartedAt: Date?) -> (agents: Int, commands: Int) {
         guard let started = processStartedAt else { return (0, 0) }
         let live = scan.running.filter { $0.value >= started.addingTimeInterval(-2) }.keys
-        let agents = live.filter { scan.agents.contains($0) }.count
-        return (agents, live.count - agents)
+        let liveAgents = live.filter { scan.agents.contains($0) }
+        let agents = liveAgents.reduce(0) { $0 + max(1, scan.journals[$1]?.running ?? 0) }
+        return (agents, live.count - liveAgents.count)
     }
 }
 
