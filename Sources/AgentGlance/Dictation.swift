@@ -40,36 +40,42 @@ final class Dictation {
         guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: .current) else {
             throw DictationError.unsupportedLanguage
         }
+        try Task.checkCancellation()
         let transcriber = DictationTranscriber(locale: locale, preset: .progressiveShortDictation)
         if let install = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            try Task.checkCancellation()
             onTranscript("Downloading the speech model (first use only)…")
             try await install.downloadAndInstall()
         }
-        guard target == key else { return }  // cancelled while preparing
+        guard !Task.isCancelled, target == key else { return }  // cancelled while preparing
 
         let mic = try MicCapture()
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber],
                                                                          considering: mic.inputFormat) else {
             throw DictationError.noAudioFormat
         }
-        guard target == key else { return }  // stopped while preparing: never open the mic
+        guard !Task.isCancelled, target == key else { return }  // stopped while preparing: never open the mic
         let (stream, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         let results = Task { [weak self] in
             do {
                 for try await result in transcriber.results {
+                    guard !Task.isCancelled else { return }
                     self?.receive(String(result.text.characters), isFinal: result.isFinal)
                 }
             } catch {}
         }
-        try await analyzer.start(inputSequence: stream)
-        guard target == key else {  // stopped while the analyzer was starting
+        do {
+            try await analyzer.start(inputSequence: stream)
+            try Task.checkCancellation()
+            guard target == key else { throw CancellationError() }
+            try mic.start(converting: format) { buffer in continuation.yield(AnalyzerInput(buffer: buffer)) }
+        } catch {
             continuation.finish()
             results.cancel()
             await analyzer.cancelAndFinishNow()
-            return
+            throw error
         }
-        try mic.start(converting: format) { buffer in continuation.yield(AnalyzerInput(buffer: buffer)) }
         self.mic = mic
         self.analyzer = analyzer
         self.input = continuation

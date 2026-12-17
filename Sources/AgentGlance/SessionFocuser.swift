@@ -63,6 +63,7 @@ final class SessionFocuser {
     }
 
     private func verify(_ session: Session, claudeLocalId localId: String?) async -> FocusOutcome {
+        if session.key.source == .codex, !AXIsProcessTrusted() || !session.titleIsFinal { return .opened(app: "Codex") }
         try? await Task.sleep(for: Self.settle)  // let the app navigate before checking
         for _ in 0..<Self.attempts {
             if await isFrontmost(session, claudeLocalId: localId) { return .verified }
@@ -79,9 +80,10 @@ final class SessionFocuser {
         switch session.key.source {
         case .claude:
             guard let localId = claudeLocalId else { return false }
-            return await Task.detached(priority: .userInitiated) {
+            let matched = await Task.detached(priority: .userInitiated) {
                 ClaudeSessionIndex.isMostRecentlyFocused(localId: localId)
             }.value
+            return matched && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == DeepLinks.bundleId(.claude)
         case .codex:
             return codexWindowMatches(session)
         case .cloud:
@@ -112,10 +114,8 @@ final class SessionFocuser {
     /// The session's process, if it is still the one the hook reported (a pid can be reused once
     /// its process ends, so the start time must match), and the first regular app above it.
     private func host(of session: Session) -> (process: FocusRoute.Process, app: NSRunningApplication?) {
-        guard let pid = session.pid, let started = session.pidStartedAt else { return (.unknown, nil) }
-        guard let now = SessionProcesses.startTime(pid: pid), abs(now.timeIntervalSince(started)) < 1 else {
-            return (.ended, nil)
-        }
+        let process = session.processStatus()
+        guard process == .running, let pid = session.pid else { return (process, nil) }
         let found = ProcessAncestry.first(from: pid, parent: ProcessAncestry.parent(of:)) {
             NSRunningApplication(processIdentifier: $0)?.activationPolicy == .regular
         }
@@ -149,16 +149,13 @@ final class SessionFocuser {
     /// title when Accessibility is granted. A title naming a different thread fails the check.
     private func codexWindowMatches(_ session: Session) -> Bool {
         guard AXIsProcessTrusted(),
-              let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return true }
+              let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
         let app = AXUIElementCreateApplication(pid)
         var window: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &window) == .success,
-              let window else { return true }
+              let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return false }
         var title: CFTypeRef?
         AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title)
-        guard let text = title as? String, !text.isEmpty, text != "Codex", session.titleIsFinal else {
-            return true
-        }
-        return text.localizedCaseInsensitiveContains(session.title)
+        return DeliveryPlan.codexWindowMatches(title as? String, session: session)
     }
 }

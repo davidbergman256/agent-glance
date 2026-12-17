@@ -20,6 +20,17 @@ public enum DeepLinks {
         }
     }
 
+    /// A terminal-only session may have no desktop record. Only a canonical UUID is
+    /// allowed into a command the user might paste into a shell.
+    public static func resumeCommand(for key: SessionKey) -> String? {
+        guard let uuid = UUID(uuidString: key.id), uuid.uuidString.lowercased() == key.id.lowercased() else { return nil }
+        switch key.source {
+        case .claude: return "claude --resume \(key.id)"
+        case .codex: return "codex resume \(key.id)"
+        case .cloud: return nil
+        }
+    }
+
     /// The claude.ai page for a cloud session, used when the Claude app isn't installed.
     public static func webURL(cloudId: String) -> URL? {
         URL(string: "https://claude.ai/code/\(cloudId)")
@@ -46,15 +57,17 @@ public enum ClaudeSessionIndex {
         public var title: String?
         /// A turn is running.
         public var turnOpen: Bool
+        public var archived: Bool
         /// Non-nil when the app shows the session as waiting on you: the turn ended on a
         /// question (`standingAsk`, or the closing question it draws answer buttons for,
         /// `answerBox`) or its summary says it is blocked on you. The text is what it needs
         /// ("" when the app gave none).
         public var waitingFor: String?
 
-        public init(title: String?, turnOpen: Bool, waitingFor: String?) {
+        public init(title: String?, turnOpen: Bool, waitingFor: String?, archived: Bool = false) {
             self.title = title
             self.turnOpen = turnOpen
+            self.archived = archived
             self.waitingFor = waitingFor
         }
     }
@@ -72,7 +85,8 @@ public enum ClaudeSessionIndex {
         let title = (obj["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let turnOpen = obj["turnOpenAt"] is NSNumber
         var waiting: String?
-        if obj["isArchived"] as? Bool != true {
+        let archived = obj["isArchived"] as? Bool == true
+        if !archived {
             let summary = obj["postTurnSummary"] as? [String: Any]
             let summaryIsCurrent = (obj["postTurnSummaryFor"] as? String).map { $0 == obj["lastAssistantUuid"] as? String } ?? true
             let blocked = summaryIsCurrent && summary?["status_category"] as? String == "blocked"
@@ -88,12 +102,12 @@ public enum ClaudeSessionIndex {
             } ?? false
             let boxAsks = boxAsk != nil && boxIsCurrent
             if blocked || askStands || boxAsks {
-                let text = (blocked ? summary?["needs_action"] as? String : nil) ?? ask?["text"] as? String
+                let text = (blocked ? summary?["needs_action"] as? String : nil) ?? (askStands ? ask?["text"] as? String : nil)
                     ?? (boxAsks ? boxAsk : nil) ?? ""
                 waiting = text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
-        return AppState(title: title, turnOpen: turnOpen, waitingFor: waiting)
+        return AppState(title: title, turnOpen: turnOpen, waitingFor: waiting, archived: archived)
     }
 
     /// A small thread-safe memo (lookups run on background tasks).

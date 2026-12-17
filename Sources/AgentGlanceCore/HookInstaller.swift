@@ -15,13 +15,14 @@ public struct HookInstaller: Sendable {
     public let events: [String]
 
     public static let claudeEvents = [
-        "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Notification", "Stop", "SessionEnd",
+        "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure",
+        "Notification", "Stop", "StopFailure", "SessionEnd",
     ]
     /// Codex has no `Notification` hook.
     public static let codexEvents = [
         "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd",
     ]
-    static let toolEvents: Set<String> = ["PreToolUse", "PostToolUse", "PermissionRequest"]
+    static let toolEvents: Set<String> = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"]
     static let marker = "agent-glance-hook"
     static let timeoutSeconds = 2
     static let backupExtension = "agentglance-bak"

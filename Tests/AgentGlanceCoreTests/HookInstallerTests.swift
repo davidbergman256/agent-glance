@@ -100,10 +100,12 @@ struct HookInstallerTests {
 
     @Test func matcherStarOnToolEvents() throws {
         try installer.install()
-        for event in ["PreToolUse", "PostToolUse", "PermissionRequest"] {
+        for event in ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"] {
             #expect(try entries(event).first(where: ours)?["matcher"] as? String == "*")
         }
         #expect(try entries("Stop").first(where: ours)?["matcher"] == nil)
+        #expect(try entries("StopFailure").filter(ours).count == 1)
+        #expect(!HookInstaller.codexEvents.contains("StopFailure"))
         let hook = (try entries("Stop").first(where: ours)?["hooks"] as? [[String: Any]])?.first
         #expect(hook?["type"] as? String == "command")
         #expect(hook?["command"] as? String == command)

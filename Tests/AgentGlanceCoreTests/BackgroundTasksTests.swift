@@ -265,7 +265,7 @@ struct BackgroundStoreTests {
         store.apply(try event("Stop"), now: t0)
         store.applyBackground(agents: 0, commands: 1, for: key, now: t0)
         store.apply(try event("SessionEnd"), now: t0)
-        #expect(store.sessions[0].state == .done)
+        #expect(store.sessions[0].state == .ended)
         #expect(store.sessions[0].inBackground == nil)
     }
 }

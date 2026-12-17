@@ -20,6 +20,15 @@ struct DeepLinksTests {
         #expect(DeepLinks.url(for: session(.claude, "cli-1"), claudeLocalId: nil) == nil)
     }
 
+    @Test func resumeCommandsOnlyContainSessionUUIDs() {
+        let id = "d4552e54-6ee0-4fa5-b9e1-2f2e43663767"
+        #expect(DeepLinks.resumeCommand(for: session(.claude, id).key) == "claude --resume " + id)
+        #expect(DeepLinks.resumeCommand(for: session(.codex, id).key) == "codex resume " + id)
+        #expect(DeepLinks.resumeCommand(for: session(.cloud, id).key) == nil)
+        #expect(DeepLinks.resumeCommand(for: session(.claude, id + "; echo bad").key) == nil)
+        #expect(DeepLinks.resumeCommand(for: session(.codex, "--last").key) == nil)
+    }
+
     @Test func bundleIdentifiers() {
         #expect(DeepLinks.bundleId(.claude) == "com.anthropic.claudefordesktop")
         #expect(DeepLinks.bundleId(.codex) == "com.openai.codex")

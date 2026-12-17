@@ -108,14 +108,20 @@ struct SessionStoreTests {
         store.apply(try event("UserPromptSubmit"), now: t0)
         store.apply(try event("SessionEnd"), now: t0)
         #expect(store.sessions.count == 1)
-        #expect(store.sessions[0].state == .done)
+        #expect(store.sessions[0].state == .ended)
         #expect(store.sessions[0].status == "Ended")
     }
 
-    @Test func sessionEndAfterDoneKeepsDone() throws {
-        store.apply(try event("Stop"), now: t0)
-        store.apply(try event("SessionEnd"), now: t0)
-        #expect(store.sessions[0].status == "Done")
+    @Test(arguments: [Source.claude, .codex])
+    func sessionEndAfterDoneClosesIdleSession(source: Source) throws {
+        store.apply(try event("Stop", source: source, pid: 42), now: t0)
+        #expect(store.sessions[0].state == .done)
+        store.apply(try event("SessionEnd", source: source, pid: 42), now: t0 + 1)
+        #expect(store.sessions[0].state == .ended)
+        #expect(store.sessions[0].status == "Ended")
+        #expect(store.sessions[0].pid == nil)
+        #expect(store.nextAttention(after: nil) == nil)
+        #expect(store.mostRecentAttention == nil)
     }
 
     @Test func sameIdDifferentSourceAreTwoRows() throws {

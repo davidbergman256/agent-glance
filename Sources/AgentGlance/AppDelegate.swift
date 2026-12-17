@@ -160,12 +160,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Opens the session. The row stays: only its close button (or a restart) removes it.
     func focus(_ session: Session) {
-        if session.key.source == .cloud {
-            focuser.openCloud(session)
-            return
-        }
         Task {
-            if let notice = await focuser.open(session).notice { model.showNotice(notice) }
+            let outcome = await focuser.open(session)
+            if outcome == .ended, let command = DeepLinks.resumeCommand(for: session.key) {
+                let alert = NSAlert()
+                alert.messageText = "Resume in Terminal?"
+                alert.informativeText = "No desktop link is available. Run this in the project folder to resume the session.\n\n" + command
+                alert.addButton(withTitle: "Copy Command")
+                alert.addButton(withTitle: "Cancel")
+                NSApp.activate()
+                if alert.runModal() == .alertFirstButtonReturn { MessageSender.copy(command) }
+            } else if session.key.source == .cloud, outcome == .hostNotFound {
+                model.showNotice("Couldn’t open this cloud session in Claude or your browser.")
+            } else if let notice = outcome.notice {
+                model.showNotice(notice)
+            }
         }
     }
 
@@ -175,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func pin(_ session: Session) {
         guard session.key.source != .codex else {
             focus(session)
-            model.showNotice("Codex has no pop-out Agent Glance can open. Opened it in Codex.")
+            model.showNotice("Codex has no pop-out Agent Glance can open.")
             return
         }
         guard !pinning else { return }
@@ -224,41 +233,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Dictation
 
     private let dictation = Dictation()
+    private var preparingDictation: Task<Void, Never>?
+    private var finishingDictation = false
 
     /// Mic button: starts dictating into the session, or, on the recording row, finishes and sends.
     func dictate(into session: Session?) {
-        guard let session else {
-            model.showNotice("No session to dictate into yet.")
-            return
-        }
-        if model.dictatingKey == session.key {
+        guard !finishingDictation else { return }
+        if let session, model.dictatingKey == session.key {
             finishDictation()
             return
         }
-        dictation.cancel()
+        guard let session, session.state != .ended else {
+            model.showNotice("No session to dictate into yet.")
+            return
+        }
+        cancelDictation()
         model.dictatingKey = session.key
         model.transcript = ""
         dictation.onTranscript = { [weak self] text in self?.model.transcript = text }
         beginKeyboardCapture()
-        Task {
+        preparingDictation = Task {
+            guard !Task.isCancelled else { return }
             do {
                 try await dictation.start(for: session.key)
             } catch {
-                endDictationUI()
+                guard !Task.isCancelled else { return }
+                cancelDictation()
                 model.showNotice(error.localizedDescription)
             }
         }
     }
 
     private func finishDictation() {
-        guard let key = model.dictatingKey else { return }
+        guard !finishingDictation, let key = model.dictatingKey else { return }
+        finishingDictation = true
+        preparingDictation?.cancel()
         endKeyboardCapture()
         Task {
+            defer { finishingDictation = false }
             let text = await dictation.finish()
+            guard !uninstalling, model.dictatingKey == key else { return }
             let session = model.store.sessions.first { $0.key == key }
             endDictationUI()
-            guard let session else {
-                if !text.isEmpty { MessageSender.copy(text) }
+            guard !text.isEmpty else {
+                model.showNotice("Nothing to send.")
+                return
+            }
+            guard let session, session.state != .ended else {
+                MessageSender.copy(text)
                 model.showNotice("That session ended. Text copied.")
                 return
             }
@@ -269,6 +291,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func cancelDictation() {
+        preparingDictation?.cancel()
+        preparingDictation = nil
         dictation.cancel()
         endDictationUI()
     }

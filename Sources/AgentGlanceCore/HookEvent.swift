@@ -41,6 +41,9 @@ public struct HookEvent: Decodable, Sendable {
     public let toolInput: [String: JSONValue]?
     public let notificationType: String?
     public let message: String?
+    /// Claude StopFailure reports the error directly, sometimes before the log is flushed.
+    public let failure: Halt?
+    public let failureMessage: String?
     public let cwd: String?
     /// The prompt text, on `UserPromptSubmit`.
     public let prompt: String?
@@ -59,6 +62,7 @@ public struct HookEvent: Decodable, Sendable {
         case toolName = "tool_name", toolInput = "tool_input"
         case notificationType = "notification_type", message, cwd, prompt
         case agentId = "agent_id"
+        case error, errorDetails = "error_details", lastAssistantMessage = "last_assistant_message"
     }
 
     public init(from decoder: Decoder) throws {
@@ -73,6 +77,16 @@ public struct HookEvent: Decodable, Sendable {
         toolInput = try? p.decodeIfPresent([String: JSONValue].self, forKey: .toolInput)
         notificationType = try p.decodeIfPresent(String.self, forKey: .notificationType)
         message = try p.decodeIfPresent(String.self, forKey: .message)
+        if name == "StopFailure", source == .claude {
+            let code = try? p.decode(String.self, forKey: .error)
+            let message = (try? p.decode(String.self, forKey: .lastAssistantMessage))
+                ?? (try? p.decode(String.self, forKey: .errorDetails)) ?? code
+            failureMessage = message
+            failure = code == "rate_limit" || TranscriptSignals.isUsageLimit(message ?? "") ? .usageLimit : .error
+        } else {
+            failure = nil
+            failureMessage = nil
+        }
         cwd = try? p.decodeIfPresent(String.self, forKey: .cwd)
         prompt = try? p.decodeIfPresent(String.self, forKey: .prompt)
         agentId = (try? p.decodeIfPresent(String.self, forKey: .agentId)).flatMap { $0?.isEmpty == false ? $0 : nil }

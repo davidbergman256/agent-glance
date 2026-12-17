@@ -14,6 +14,10 @@ final class BackgroundScans: @unchecked Sendable {
         return scan
     }
 
+    func remove(_ key: SessionKey) {
+        lock.withLock { scans[key] = nil }
+    }
+
     private var processes: (at: Date, starts: [String: Date])?
     /// Session process start times, re-read at most every 4 s: they only change when a
     /// session's process starts or exits, and a stale answer just delays that by seconds.

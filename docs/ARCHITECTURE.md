@@ -14,7 +14,7 @@ Tests are in `Tests/AgentGlanceCoreTests` and cover Core only. Run them with `sc
 
 ## From a hook to a row
 
-1. **Hooks.** Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`) each get one entry per event Agent Glance uses (Claude: `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Notification`, `Stop`, `SessionEnd`; Codex the same without `Notification`). Tool events use matcher `*`, timeout 2 s.
+1. **Hooks.** Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`) each get one entry per event Agent Glance uses (both use `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Stop` and `SessionEnd`). Claude also uses `PostToolUseFailure`, `Notification` and `StopFailure`. Tool events use matcher `*`, timeout 2 s.
 2. **The command** is built in one place, `HookInstaller.command(helperPath:source:)`:
 
    ```
@@ -43,15 +43,15 @@ All files live in `~/Library/Application Support/AgentGlance` (`Paths.supportDir
 
 ## Session state
 
-Each row is a `Session` keyed by source and id, with one of four states (`working`, `permission`, `question`, `done`) plus flags. `SessionStore` is the state machine; `Session.finish` is the single way a row stops working, so no path can leave a stale flag behind.
+Each row is a `Session` keyed by source and id, with one of five states (`working`, `permission`, `question`, `done`, `ended`) plus flags. `SessionStore` is the state machine; `Session.finish` is the single way a row stops working, so no path can leave a stale flag behind.
 
 - **Hooks drive the state.** `UserPromptSubmit` and tool events mean working; `PermissionRequest` means red; questions (`AskUserQuestion`, Codex's `request_user_input_async`) mean yellow; `Stop` means done.
-- **Turns that end without a hook.** Every 2 s the app re-reads the changed transcripts of working rows that have been quiet for 1.5 s, to catch turns that ended or were stopped (Esc, a denied permission) without a hook reaching it. The transcripts of Claude rows that aren't done are also watched with kqueue (`TranscriptWatchers`) for the `[Request interrupted by user` entry that Esc or a denial writes.
+- **Turns that end without a hook.** Every 2 s the app re-reads changed transcripts of open local sessions that have been quiet for 1.5 s, to catch turns that ended or were stopped (Esc, a denied permission) without a hook reaching it. The transcripts of Claude rows that aren't done are also watched with kqueue (`TranscriptWatchers`) for the `[Request interrupted by user` entry that Esc or a denial writes.
 - **Waiting on you after a turn.** A finished Claude turn that ends on the Claude app's closing question (with buttons), or whose summary says it is blocked on you, turns the row yellow with what it needs. No hook reports this; it is read from the Claude app's session record (`ClaudeSessionIndex.appState`).
 - **Subagents.** While subagents run, the row says how many ("5 subagents") instead of whichever tool one of them just used. A permission one of them asks for keeps the row red while the others carry on, until that tool call itself runs (`permissionFor`).
 - **Background work.** When a turn ends with async subagents or background commands still running, the row stays working ("3 subagents", "2 tasks in background") until Claude Code writes each task's completion notice, or the session's process exits (`BackgroundTasks`).
-- **Halted turns.** A turn that stops because the plan's usage limit ran out shows a hollow gray ring, a dimmed title and `Limit · 2h 13m` counting down to the reset. Codex writes this to its session log and sends no hook; Claude Code ends the turn on its own "You've hit your limit" entry. A turn that stops on another error shows `Stopped by an error`.
-- **Ended processes.** The hook reports the agent's pid; the app records its start time. A row that is still working or waiting when that process is gone (window closed, crash, killed, or the app wasn't running when it ended) shows `Ended`. The start time is compared too, because pids are reused.
+- **Halted turns.** A turn that stops because the plan's usage limit ran out shows a hollow gray ring, a dimmed title and `Limit · 2h 13m` counting down to the reset. Codex writes the failure to its session log. Claude Code reports `StopFailure` with an error code, with the transcript as a fallback. Cloud sessions use the provider’s limit notice in `status_line`. The full notice is available on hover. A turn that stops on another error shows `Stopped by an error`.
+- **Ended processes.** Both `SessionEnd` and the process check mark local rows `Ended`, including idle rows that had finished their last turn. Archiving in the Claude app also ends the local row. The process check compares the pid and recorded start time to handle pid reuse. Ended rows ignore late transcript reads and background counts and are excluded from automatic dictation and jump targets. A new prompt resumes the row.
 - **Titles and renames** come from the Claude app's session records and Codex's `session_index.jsonl`, watched with FSEvents. Until the app's own title exists, a stand-in from the transcript, first prompt or folder is shown. The Claude app rewrites a busy session's record many times a second, so a row is re-read at most every 0.25 s.
 - **Previews.** Pointing at a row's status text reads the agent's latest words from the transcript tail off the main thread (`TranscriptPreview`), plus the full command or question for a red or yellow row.
 
@@ -63,11 +63,11 @@ Rows are saved to `sessions.json` and reloaded on launch. The file stores the bo
 
 `SessionFocuser.open` decides where to go with the pure function `FocusRoute.choose` and returns a `FocusOutcome` whose `notice` is the one honest sentence to show:
 
-1. It checks that the session's pid still belongs to the process the hook reported (start time within 1 s), then walks up the parent processes with `sysctl` to the first regular app.
+1. It checks that the session's pid still belongs to the process the hook reported (start time within 1 ms), then walks up the parent processes with `sysctl` to the first regular app.
 2. If that app is a terminal or editor, it is brought forward, even when a deep link exists. This covers `claude` and Codex CLI sessions, including Claude sessions resumed in a terminal. The tab or pane can't be chosen ("Opened Terminal; Agent Glance can't pick the tab.").
 3. Otherwise, with a deep link and the app installed, the link is opened: `claude://claude.ai/epitaxy/local_<uuid>` (the Claude app's id, looked up from its session records by `cliSessionId`) or `codex://threads/<id>`. For Claude it then checks the session is showing.
 4. Otherwise, if the process runs under Claude or Codex itself, that app is activated ("couldn't confirm the session").
-5. Otherwise nothing is opened: "can't find" (`hostNotFound`, for example tmux or ssh) or `ended`.
+5. With no usable desktop link or host, a click on an ended session offers to copy `claude --resume <uuid>` or `codex resume <uuid>` if its id is a canonical UUID. The command is never executed automatically. A live session with no reachable host returns `hostNotFound`.
 
 Cloud rows open `claude://claude.ai/epitaxy/<cse_id>` in the Claude app, or `https://claude.ai/code/<id>` in the browser when the app isn't installed.
 
@@ -79,7 +79,7 @@ macOS only lets the app that owns a window keep it on top, and the Claude app ha
 
 - `Dictation` uses Apple's on-device `SpeechAnalyzer` with `DictationTranscriber`. The microphone runs only between start and finish or cancel. The speech model is downloaded by macOS on first use.
 - While dictating, Return, keypad Enter and Esc are registered as global hot keys, and released the moment dictation ends.
-- `MessageSender` opens the session and only types when the outcome is `.verified`, Accessibility is granted (requested at most once per launch, at the moment it is first needed) and the frontmost app's focused element is a text input (`DeliveryPlan`). Then it pastes and presses Return. Anything else is copied, with a notice from `FocusOutcome.copiedNotice` saying where to paste.
+- `MessageSender` opens the session and only types when the outcome is `.verified`, Accessibility is granted (requested at most once per launch, at the moment it is first needed) and the frontmost app's focused element is a text input (`DeliveryPlan`). For Codex, verification requires a matching window title and a final thread name. Paste and Return target the verified process. The same input must still be focused and the clipboard unchanged before Return. Anything else is copied, with a notice from `FocusOutcome.copiedNotice` saying where to paste.
 - The clipboard (`ClipboardPolicy`): the temporary item is marked `org.nspasteboard.TransientType` and `AutoGenerated` so clipboard managers skip it. A clipboard holding `org.nspasteboard.ConcealedType` (a password manager's) is never read or restored. The saved clipboard is put back only if nobody changed it since our write.
 
 ## Network

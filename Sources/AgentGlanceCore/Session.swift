@@ -1,7 +1,9 @@
 import Foundation
 
 public enum SessionState: String, Sendable, Equatable, Codable {
-    case working, permission, question, done
+    case working, permission, question, done, ended
+
+    public var isActive: Bool { self == .working || needsUser }
 
     /// Red and yellow rows: the session is blocked on the user.
     public var needsUser: Bool { self == .permission || self == .question }
@@ -13,6 +15,8 @@ public enum Halt: String, Sendable, Equatable, Codable {
     case usageLimit
     /// The turn ended on an error.
     case error
+
+    var status: String { self == .usageLimit ? "Hit usage limit" : "Stopped by an error" }
 }
 
 public struct SessionKey: Hashable, Sendable, Codable {
@@ -106,6 +110,34 @@ public struct Session: Identifiable, Sendable, Equatable, Codable {
         updatedAt = now
     }
 
+    /// A session exit is distinct from the end of a turn. Forget the host so reopening
+    /// can never activate a terminal that now belongs to a different session.
+    mutating func endProcess(at now: Date) {
+        guard key.source.usesHooks, state != .ended else { return }
+        finish("Ended", at: now)
+        state = .ended
+        pid = nil
+        pidStartedAt = nil
+        backgroundAgents = nil
+        backgroundCommands = nil
+        turnStartedAt = nil
+    }
+
+    /// A detached scan belongs only to the turn and host it started reading.
+    func sameTurn(as other: Session) -> Bool {
+        key == other.key && pid == other.pid && pidStartedAt == other.pidStartedAt
+            && turnStartedAt == other.turnStartedAt && transcriptPath == other.transcriptPath
+    }
+
+    /// Both the maintenance sweep and click handling must agree about PID reuse.
+    public func processStatus(startTime: (Int32) -> Date? = SessionProcesses.startTime) -> FocusRoute.Process {
+        if state == .ended { return .ended }
+        guard let pid, pid > 1 else { return .unknown }
+        guard let current = startTime(pid) else { return .ended }
+        guard let pidStartedAt else { return .unknown }
+        return abs(current.timeIntervalSince(pidStartedAt)) < 0.001 ? .running : .ended
+    }
+
     public var id: SessionKey { key }
 
     public init(key: SessionKey, title: String, state: SessionState, status: String, updatedAt: Date,
@@ -154,5 +186,10 @@ extension Session {
         pendingAsk = get(.pendingAsk)
         pid = get(.pid)
         pidStartedAt = get(.pidStartedAt)
+        // Older versions persisted a closed process as a green "done" row.
+        if state == .done, status == "Ended" { endProcess(at: updatedAt) }
+        if key.source == .cloud, state == .done || state == .question, CloudSessions.isLimitNotice(status) {
+            finish(Halt.usageLimit.status, halt: .usageLimit, detail: status, at: updatedAt)
+        }
     }
 }

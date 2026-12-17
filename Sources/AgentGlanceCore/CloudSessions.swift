@@ -13,6 +13,8 @@ public struct CloudSession: Sendable, Equatable {
     /// Subagents running in it (Workflow agents and background agents), from its events; nil
     /// when not looked up.
     public var agents: Int?
+    public var halt: Halt?
+    public var detail: String?
 }
 
 public enum CloudSessions {
@@ -31,25 +33,46 @@ public enum CloudSessions {
         if row["environment_kind"] as? String == "bridge" || row["bound_device_uuid"] is String { return nil }
         let bucket = row["status_bucket"] as? String
         let worker = row["worker_status"] as? String
+        let line = (row["status_line"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let state: SessionState = switch (bucket, worker) {
         case (_, "requires_action"): .permission
         case ("working", _), (_, "running"): .working
         case ("blocked", _): .question
         default: .done
         }
-        let line = (row["status_line"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        // Active work and requests for permission take priority over an old status line.
+        let halt: Halt?
+        if state == .done || state == .question {
+            if let line, isLimitNotice(line) {
+                halt = .usageLimit
+            } else if bucket == "failed" || bucket == "error" || worker == "failed" || worker == "error" {
+                halt = .error
+            } else {
+                halt = nil
+            }
+        } else {
+            halt = nil
+        }
         let fallback: String = switch state {
         case .working: "Working"
         case .permission: "Needs permission"
         case .question: "Waiting for you"
         case .done: "Done"
+        case .ended: "Ended"
         }
-        let status = line ?? fallback
+        let status = halt?.status ?? line.flatMap { $0.isEmpty ? nil : $0 } ?? fallback
         let title = (row["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Cloud session"
         let stamp = (row["last_event_at"] as? String) ?? (row["updated_at"] as? String) ?? (row["created_at"] as? String)
-        return CloudSession(id: id, title: title, state: state, status: status,
+        return CloudSession(id: id, title: title, state: halt == nil ? state : .done, status: status,
                             lastEventAt: stamp.flatMap(ISODate.parse) ?? .distantPast,
-                            archived: row["status"] as? String == "archived")
+                            archived: row["status"] as? String == "archived", halt: halt, detail: halt == nil ? nil : line)
+    }
+
+    /// A cloud status may be ordinary prose about limits. Only accept provider notices.
+    static func isLimitNotice(_ line: String) -> Bool {
+        let text = line.lowercased().replacingOccurrences(of: "’", with: "'")
+        return (text.hasPrefix("you've hit your ") && TranscriptSignals.isUsageLimit(text))
+            || text.hasPrefix("usage limit reached") || text.hasPrefix("rate limit reached")
     }
 }
 

@@ -10,6 +10,7 @@ enum Theme {
         case .permission: .systemRed
         case .question: .systemYellow
         case .done: .systemGreen
+        case .ended: .systemGray
         }
     }
 

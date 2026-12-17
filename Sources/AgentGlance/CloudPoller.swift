@@ -99,6 +99,7 @@ actor CloudClient {
         }
         let attempt = await Credentials.firstAccepted(remembered: token, attempt: { await self.fetch(token: $0, org: org) },
                                                       refused: { if case .failure(.unauthorized) = $0 { true } else { false } })
+        guard generation == started, !Task.isCancelled else { return .failure(CloudProblem(message: "Cloud polling stopped")) }
         switch attempt {
         case .noLogin(let keychainPaused):
             token = nil
@@ -135,13 +136,16 @@ actor CloudClient {
         let working = Set(rows.filter { $0.state == .working && !$0.archived }.map(\.id))
         agentCounts = agentCounts.filter { working.contains($0.key) }
         var out = rows
+        let started = generation
         for i in out.indices where working.contains(out[i].id) {
+            guard generation == started, !Task.isCancelled else { break }
             let id = out[i].id
             if let cached = agentCounts[id], Date().timeIntervalSince(cached.at) < Self.agentsRefresh {
                 out[i].agents = cached.agents
                 continue
             }
             let fresh = await fetchAgents(sessionId: id, token: token, org: org)
+            guard generation == started, !Task.isCancelled else { break }
             let agents = fresh ?? agentCounts[id]?.agents
             agentCounts[id] = (Date(), agents)
             out[i].agents = agents
@@ -236,7 +240,9 @@ enum Credentials {
             if !refused(result) { return .accepted(result, login: remembered) }
             lastRefusal = result
         }
+        guard !Task.isCancelled else { return .noLogin(keychainPaused: keychainPaused) }
         for login in await candidates().prefix(4) where login.token != remembered {
+            guard !Task.isCancelled else { break }
             let result = await attempt(login.token)
             if !refused(result) { return .accepted(result, login: login.token) }
             lastRefusal = result
@@ -252,6 +258,7 @@ enum Credentials {
     static func candidates() async -> [Token] {
         var tokens: [Token] = []
         if let cli = await keychain(), !cli.expired { tokens.append(cli) }
+        guard !Task.isCancelled else { return [] }
         for value in SessionProcesses.environmentValues("CLAUDE_CODE_OAUTH_TOKEN") where !tokens.contains(where: { $0.token == value }) {
             tokens.append(Token(token: value, expiresAt: nil))
         }

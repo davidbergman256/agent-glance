@@ -84,7 +84,7 @@ struct HardeningStoreTests {
         store.apply(try event("PermissionRequest", tool: "Bash", input: ["command": "ls"], pid: 4242), now: t0)
         #expect(row.pid == 4242)
         store.processEnded(key, now: t0)
-        #expect(row.state == .done && row.status == "Ended" && row.pid == nil)
+        #expect(row.state == .ended && row.status == "Ended" && row.pid == nil)
     }
 }
 

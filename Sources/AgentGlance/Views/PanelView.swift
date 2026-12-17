@@ -63,6 +63,7 @@ struct PanelView: View {
                         .transition(.opacity)
                 } else {
                     pill
+                        .contentShape(.capsule)
                         .transition(.opacity)
                         .onTapGesture(perform: toggleCompact)
                 }

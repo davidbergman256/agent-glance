@@ -18,7 +18,7 @@ public final class TranscriptWatchers {
 
     public func sync(_ sessions: [Session], onInterrupted: @escaping OnInterrupted) {
         var wanted: [SessionKey: String] = [:]
-        for s in sessions where s.key.source == .claude && s.state != .done {
+        for s in sessions where s.key.source == .claude && s.state.isActive {
             if let path = s.transcriptPath { wanted[s.key] = path }
         }
         // Stop watching finished rows, and files a session moved away from.

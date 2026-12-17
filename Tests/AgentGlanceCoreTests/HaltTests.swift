@@ -66,20 +66,21 @@ struct HaltStoreTests {
         #expect(store.sessions[0].halt == nil)
     }
 
-    @Test func backgroundWorkOrAnAppQuestionClearsTheHalt() throws {
+    @Test func backgroundCountsAndAppQuestionsCannotEraseAFailure() throws {
         let claude = SessionKey(source: .claude, id: "h1")
         store.apply(try event("UserPromptSubmit", session: "h1", prompt: "go"), now: t0)
         store.markHalted(claude, .error, message: "boom", now: t0)
         #expect(store.sessions[0].isHalted)
         store.applyBackground(agents: 1, commands: 0, for: claude, now: t0)
-        #expect(store.sessions[0].state == .working)
-        #expect(store.sessions[0].halt == nil && !store.sessions[0].isHalted)
+        #expect(store.sessions[0].runningAgents == 1)
+        #expect(store.sessions[0].halt == .error && store.sessions[0].isHalted)
 
         store.applyBackground(agents: 0, commands: 0, for: claude, now: t0)
+        #expect(store.sessions[0].halt == .error)
         store.markHalted(claude, .usageLimit, message: nil, now: t0)
         store.applyAppState(.init(title: nil, turnOpen: false, waitingFor: "Pick one"), for: claude, now: t0)
-        #expect(store.sessions[0].state == .question)
-        #expect(store.sessions[0].halt == nil)
+        #expect(store.sessions[0].state == .done)
+        #expect(store.sessions[0].halt == .usageLimit)
     }
 
     @Test func everyEndOfTurnClearsEverythingPending() throws {

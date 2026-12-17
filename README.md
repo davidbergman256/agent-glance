@@ -9,7 +9,8 @@ A floating macOS panel showing every Claude Code and Codex session: working, nee
 | Blue (pulsing) | Working |
 | Red | Needs permission |
 | Yellow | Waiting on you (question, or a turn that needs your input) |
-| Green | Done (`Ended` once the process is gone) |
+| Green | Done, with the session still open |
+| Gray | Ended after the local session closed or its process exited |
 | Gray ring | `Limit · 2h 13m` until a plan limit resets, or `Stopped by an error` |
 
 Rows stay until you close them (hover the dot → ×) or the Mac restarts.
@@ -26,6 +27,7 @@ Requires macOS 26+. Works with Claude Code (desktop app, CLI, cloud) and the Cod
 ## Use
 
 - **Click** a row to open the session (Claude app, Codex, or the terminal it runs in; the tab can't be picked).
+- **Reopen** an ended session with the circular arrow in place of the mic. If the desktop link is unavailable, you can copy a resume command for a session with a valid UUID. Run it in the project folder.
 - **⌘-click** a Claude row to pop it out into a pinned window (needs Accessibility and the Claude app in English with its sidebar showing).
 - **Hover** the status text for the agent's latest words, or the full command/question on red and yellow rows.
 - **Mic** dictates on-device into that session; Return sends, Esc cancels. If delivery can't be verified, the text is copied instead.

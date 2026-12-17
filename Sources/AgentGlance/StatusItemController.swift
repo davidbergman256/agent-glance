@@ -24,7 +24,7 @@ final class StatusItemController: NSObject {
 
     private func observe() {
         withObservationTracking {
-            _ = model.store.sessions.map(\.state)
+            _ = model.store.sessions
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.render()
@@ -34,18 +34,24 @@ final class StatusItemController: NSObject {
     }
 
     private func render() {
-        let states = model.store.sessions.prefix(Self.maxDots).map(\.state)
-        item.button?.image = Self.dotsImage(states)
+        item.button?.image = Self.dotsImage(Array(model.store.sessions.prefix(Self.maxDots)))
     }
 
-    static func dotsImage(_ states: [SessionState]) -> NSImage {
+    static func dotsImage(_ sessions: [Session]) -> NSImage {
         let dot: CGFloat = 6, gap: CGFloat = 3
-        let colors: [NSColor] = states.isEmpty ? [.tertiaryLabelColor] : states.map(Theme.nsColor)
+        let colors: [NSColor] = sessions.isEmpty ? [.tertiaryLabelColor] : sessions.map { Theme.nsColor($0.state) }
+        let rings = sessions.map(\.isHalted)
         let width = CGFloat(colors.count) * dot + CGFloat(colors.count - 1) * gap
         return NSImage(size: NSSize(width: width, height: 16), flipped: false) { _ in
             for (i, color) in colors.enumerated() {
-                color.setFill()
-                NSBezierPath(ovalIn: NSRect(x: CGFloat(i) * (dot + gap), y: 5, width: dot, height: dot)).fill()
+                let rect = NSRect(x: CGFloat(i) * (dot + gap), y: 5, width: dot, height: dot)
+                if !rings.isEmpty && rings[i] {
+                    NSColor.secondaryLabelColor.setStroke()
+                    NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5)).stroke()
+                } else {
+                    color.setFill()
+                    NSBezierPath(ovalIn: rect).fill()
+                }
             }
             return true
         }

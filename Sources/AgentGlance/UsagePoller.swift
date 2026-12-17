@@ -77,6 +77,8 @@ final class UsagePoller {
     }
 
     private func apply(_ fetch: UsageFetch, source: Source) {
+        let enabled = sources()
+        guard !Task.isCancelled, enabled.contains(source) || (source == .claude && enabled.contains(.cloud)) else { return }
         if let (windows, at) = fetch.usage { onUpdate(ProviderUsage(source: source, windows: windows, fetchedAt: at)) }
         // Only assign on a change, so the open list isn't redrawn by every poll.
         let next: UsageFailure?

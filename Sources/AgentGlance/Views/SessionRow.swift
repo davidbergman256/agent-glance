@@ -22,7 +22,7 @@ struct SessionRow: View {
             CloseableDot(state: session.state, halted: session.isHalted, onClose: onClose)
             Text(session.title)
                 .font(Theme.title)
-                .foregroundStyle(session.isHalted ? Theme.text2 : Color.primary)
+                .foregroundStyle(session.isHalted || session.state == .ended ? Theme.text2 : Color.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -36,7 +36,20 @@ struct SessionRow: View {
                 .frame(maxHeight: .infinity)
                 .contentShape(.rect)
                 .onHover(perform: onStatusHover)
-            MicButton(recording: recording, action: onMic)
+            if session.state == .ended && !recording {
+                Button(action: onFocus) {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.text2)
+                        .frame(width: 22, height: 22)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .help("Reopen session")
+                .accessibilityLabel("Reopen session")
+            } else {
+                MicButton(recording: recording, action: onMic)
+            }
         }
         .padding(.leading, 7.5)
         .padding(.trailing, 6)

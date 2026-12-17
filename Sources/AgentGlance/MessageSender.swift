@@ -9,11 +9,13 @@ import ApplicationServices
 struct MessageSender {
     let focuser: SessionFocuser
     static let restoreDelay: Duration = .milliseconds(300)
-    static let textRoles: Set<String> = ["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"]
+    static let textRoles: Set<String> = ["AXTextArea", "AXTextField"]
 
     /// Returns a notice for the panel, or nil when the text was sent.
     func send(_ text: String, to session: Session) async -> String? {
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Nothing to send." }
+        // Codex needs Accessibility to verify its window title before delivery.
+        if session.key.source == .codex { _ = AccessibilityPermission.isGranted() }
         let outcome = await focuser.open(session)
         guard outcome == .verified else {
             Self.copy(text)
@@ -24,47 +26,61 @@ struct MessageSender {
             Self.copy(text)
             return PermissionHelp.accessibility + " Text copied."
         }
+        let bundle = DeepLinks.bundleId(session.key.source)
+        let input = Self.focusedInput(in: bundle)
         let decision = DeliveryPlan.decide(text: text, verifiedFrontmost: true,
-                                           inputFocused: Self.frontmostTextInputFocused(), title: session.title)
+                                           inputFocused: input != nil, title: session.title)
         switch decision {
         case .copyOnly(let notice):
             Self.copy(text)
             return notice
         case .paste:
             let saved = Self.snapshotClipboard()
-            let written = Self.writeTemporary(text)
-            Self.press(key: 9, flags: .maskCommand)  // ⌘V
+            guard let input, let current = Self.focusedInput(in: bundle), CFEqual(input, current),
+                  let written = Self.writeTemporary(text) else {
+                Self.copy(text)
+                return "Couldn't verify the message box. Text copied."
+            }
+            // A focus change between paste and Return must never submit another app's text.
+            let pasted = Self.press(key: 9, flags: .maskCommand, in: input)
             try? await Task.sleep(for: .milliseconds(80))
-            Self.press(key: 36, flags: [])  // Return
+            let sameInput = Self.focusedInput(in: bundle).map { CFEqual(input, $0) } ?? false
+            let sent = pasted && sameInput && NSPasteboard.general.changeCount == written
+                && Self.press(key: 36, flags: [], in: input)
             try? await Task.sleep(for: Self.restoreDelay)
             Self.restoreClipboard(saved, ifUnchangedSince: written)
-            return nil
+            return sent ? nil : "Couldn’t confirm delivery. Check the message box before sending."
         }
     }
 
     // MARK: - Accessibility
 
-    /// True when the frontmost app's focused element is a text input. Electron apps (Claude,
-    /// Codex) only expose their web content to Accessibility after `AXManualAccessibility` is set.
-    static func frontmostTextInputFocused() -> Bool {
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
-        let app = AXUIElementCreateApplication(pid)
+    static func focusedInput(in bundle: String) -> AXUIElement? {
+        guard let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == bundle else { return nil }
+        let app = AXUIElementCreateApplication(front.processIdentifier)
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         var focused: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-              let focused else { return false }
+              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        let input = focused as! AXUIElement
         var role: CFTypeRef?
-        AXUIElementCopyAttributeValue(focused as! AXUIElement, kAXRoleAttribute as CFString, &role)
-        return (role as? String).map(textRoles.contains) ?? false
+        AXUIElementCopyAttributeValue(input, kAXRoleAttribute as CFString, &role)
+        guard let name = role as? String, textRoles.contains(name) else { return nil }
+        return input
     }
 
-    static func press(key: CGKeyCode, flags: CGEventFlags) {
-        let source = CGEventSource(stateID: .combinedSessionState)
-        for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
-            event?.flags = flags
-            event?.post(tap: .cghidEventTap)
+    static func press(key: CGKeyCode, flags: CGEventFlags, in input: AXUIElement) -> Bool {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(input, &pid) == .success,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let source = CGEventSource(stateID: .combinedSessionState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return false }
+        for event in [down, up] {
+            event.flags = flags
+            event.postToPid(pid)
         }
+        return true
     }
 
     // MARK: - Clipboard
@@ -77,13 +93,13 @@ struct MessageSender {
 
     /// Puts text on the clipboard only long enough to paste it, marked so clipboard managers
     /// skip it. Returns the change count right after the write.
-    static func writeTemporary(_ text: String) -> Int {
+    static func writeTemporary(_ text: String) -> Int? {
         let board = NSPasteboard.general
         board.clearContents()
         let item = NSPasteboardItem()
         item.setString(text, forType: .string)
         for marker in ClipboardPolicy.temporaryMarkers { item.setData(Data(), forType: NSPasteboard.PasteboardType(marker)) }
-        board.writeObjects([item])
+        guard board.writeObjects([item]) else { return nil }
         return board.changeCount
     }
 
