@@ -37,6 +37,22 @@ struct AppStateRecordTests {
         #expect(s.waitingFor == nil)
     }
 
+    /// The question a reply ends on, which the app draws answer buttons for.
+    @Test func answerBoxQuestionIsWaiting() {
+        let box: [String: Any] = ["afterUuid": "u2", "recap": "Pushed 2aa11e9.",
+                                  "ask": "Rebuild and reinstall the app?",
+                                  "actions": [["label": "Yes, reinstall"], ["label": "Not now"]]]
+        let current = ClaudeSessionIndex.appState(record: ["lastAssistantUuid": "u2", "turnOpenAt": NSNull(), "answerBox": box], now: now)
+        #expect(current.waitingFor == "Rebuild and reinstall the app?")
+        // Answered: a newer reply makes the box stale.
+        #expect(ClaudeSessionIndex.appState(record: ["lastAssistantUuid": "u3", "answerBox": box], now: now).waitingFor == nil)
+        // A box with no question (a recap only) isn't waiting.
+        let recapOnly: [String: Any] = ["afterUuid": "u2", "recap": "Done.", "ask": "  "]
+        #expect(ClaudeSessionIndex.appState(record: ["lastAssistantUuid": "u2", "answerBox": recapOnly], now: now).waitingFor == nil)
+        #expect(ClaudeSessionIndex.appState(record: ["lastAssistantUuid": "u2", "answerBox": NSNull()], now: now).waitingFor == nil)
+        #expect(ClaudeSessionIndex.appState(record: ["isArchived": true, "lastAssistantUuid": "u2", "answerBox": box], now: now).waitingFor == nil)
+    }
+
     @Test func runningTurnAndArchivedSessions() {
         #expect(ClaudeSessionIndex.appState(record: ["turnOpenAt": nowMs], now: now).turnOpen)
         #expect(ClaudeSessionIndex.appState(record: ["isArchived": true, "standingAsk": ["at": nowMs]], now: now).waitingFor == nil)

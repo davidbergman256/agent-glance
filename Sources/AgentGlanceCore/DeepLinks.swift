@@ -47,8 +47,9 @@ public enum ClaudeSessionIndex {
         /// A turn is running.
         public var turnOpen: Bool
         /// Non-nil when the app shows the session as waiting on you: the turn ended on a
-        /// question (`standingAsk`) or its summary says it is blocked on you. The text is what
-        /// it needs ("" when the app gave none).
+        /// question (`standingAsk`, or the closing question it draws answer buttons for,
+        /// `answerBox`) or its summary says it is blocked on you. The text is what it needs
+        /// ("" when the app gave none).
         public var waitingFor: String?
 
         public init(title: String?, turnOpen: Bool, waitingFor: String?) {
@@ -78,8 +79,17 @@ public enum ClaudeSessionIndex {
             let ask = obj["standingAsk"] as? [String: Any]
             let askAt = (ask?["at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
             let askStands = askAt.map { abs(now.timeIntervalSince($0)) < standingAskLifetime } ?? false
-            if blocked || askStands {
-                let text = (blocked ? summary?["needs_action"] as? String : nil) ?? ask?["text"] as? String ?? ""
+            // The closing question of the last reply, with buttons to answer it. It belongs to
+            // that reply (`afterUuid`); once you answer, a newer reply makes it stale.
+            let box = obj["answerBox"] as? [String: Any]
+            let boxAsk = (box?["ask"] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            let boxIsCurrent = (box?["afterUuid"] as? String).map { after in
+                (obj["lastAssistantUuid"] as? String).map { $0 == after } ?? true
+            } ?? false
+            let boxAsks = boxAsk != nil && boxIsCurrent
+            if blocked || askStands || boxAsks {
+                let text = (blocked ? summary?["needs_action"] as? String : nil) ?? ask?["text"] as? String
+                    ?? (boxAsks ? boxAsk : nil) ?? ""
                 waiting = text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
