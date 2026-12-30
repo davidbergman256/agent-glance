@@ -29,7 +29,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if NSEvent.modifierFlags.contains(.command) { self?.pin(session) } else { self?.focus(session) }
             },
             onClose: { [weak self] session in self?.model.dismiss(session.key) },
-            onMic: { [weak self] session in self?.dictate(into: session) },
             onSize: { [weak self] size in self?.panel?.fit(size) },
             onToggleCompact: { [weak self] in self?.setCompact(!AppSettings.compactView) },
             // After the click is handled: the question is a modal alert.
@@ -230,98 +229,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: - Dictation
-
-    private let dictation = Dictation()
-    private var preparingDictation: Task<Void, Never>?
-    private var finishingDictation = false
-
-    /// Mic button: starts dictating into the session, or, on the recording row, finishes and sends.
-    func dictate(into session: Session?) {
-        guard !finishingDictation else { return }
-        if let session, model.dictatingKey == session.key {
-            finishDictation()
-            return
-        }
-        guard let session, session.state != .ended else {
-            model.showNotice("No session to dictate into yet.")
-            return
-        }
-        cancelDictation()
-        model.dictatingKey = session.key
-        model.transcript = ""
-        dictation.onTranscript = { [weak self] text in self?.model.transcript = text }
-        beginKeyboardCapture()
-        preparingDictation = Task {
-            guard !Task.isCancelled else { return }
-            do {
-                try await dictation.start(for: session.key)
-            } catch {
-                guard !Task.isCancelled else { return }
-                cancelDictation()
-                model.showNotice(error.localizedDescription)
-            }
-        }
-    }
-
-    private func finishDictation() {
-        guard !finishingDictation, let key = model.dictatingKey else { return }
-        finishingDictation = true
-        preparingDictation?.cancel()
-        endKeyboardCapture()
-        Task {
-            defer { finishingDictation = false }
-            let text = await dictation.finish()
-            guard !uninstalling, model.dictatingKey == key else { return }
-            let session = model.store.sessions.first { $0.key == key }
-            endDictationUI()
-            guard !text.isEmpty else {
-                model.showNotice("Nothing to send.")
-                return
-            }
-            guard let session, session.state != .ended else {
-                MessageSender.copy(text)
-                model.showNotice("That session ended. Text copied.")
-                return
-            }
-            if let notice = await MessageSender(focuser: focuser).send(text, to: session) {
-                model.showNotice(notice)
-            }
-        }
-    }
-
-    private func cancelDictation() {
-        preparingDictation?.cancel()
-        preparingDictation = nil
-        dictation.cancel()
-        endDictationUI()
-    }
-
-    private func endDictationUI() {
-        endKeyboardCapture()
-        model.dictatingKey = nil
-        model.transcript = ""
-    }
-
-    private var dictationKeys: [UInt32] = []
-
-    /// While dictating, Return/Enter send and Esc cancels, whichever app is in front: they're
-    /// claimed as global shortcuts for the duration and released the moment dictation ends.
-    private func beginKeyboardCapture() {
-        guard dictationKeys.isEmpty else { return }
-        let keys = HotKeys.shared
-        dictationKeys = [
-            keys.register(keyCode: kVK_Return) { [weak self] in self?.finishDictation() },
-            keys.register(keyCode: kVK_ANSI_KeypadEnter) { [weak self] in self?.finishDictation() },
-            keys.register(keyCode: kVK_Escape) { [weak self] in self?.cancelDictation() },
-        ]
-    }
-
-    private func endKeyboardCapture() {
-        dictationKeys.forEach(HotKeys.shared.unregister)
-        dictationKeys = []
-    }
-
     // MARK: - Hooks
 
     /// The stable helper the hooks run (see `HookHelper`): its path never changes, so neither
@@ -461,7 +368,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let secondLaunchObserver { DistributedNotificationCenter.default().removeObserver(secondLaunchObserver) }
         panelMoveObserver = nil
         secondLaunchObserver = nil
-        cancelDictation()
         shortcutIds.forEach(HotKeys.shared.unregister)
         shortcutIds = []
         updates.stop()

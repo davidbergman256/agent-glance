@@ -65,7 +65,9 @@ final class ResizeHandleView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.isMovable = false
-        startX = NSEvent.mouseLocation.x
+        // The panel's left edge stays fixed while resizing. Use the event's
+        // position even if the pointer has already moved by the time we handle it.
+        startX = event.locationInWindow.x
         NSCursor.resizeLeftRight.set()
         callbacks.begin()
     }
@@ -73,7 +75,7 @@ final class ResizeHandleView: NSView {
     override func mouseDragged(with event: NSEvent) {
         guard let startX else { return }
         NSCursor.resizeLeftRight.set()
-        callbacks.drag(NSEvent.mouseLocation.x - startX)
+        callbacks.drag(event.locationInWindow.x - startX)
     }
 
     /// The list folded while the pointer was on the handle: make the panel movable again.

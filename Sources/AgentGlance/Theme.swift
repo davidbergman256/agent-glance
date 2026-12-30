@@ -28,8 +28,6 @@ enum Theme {
     // One face, one size, one weight for every line of text. Hierarchy comes from opacity
     // alone. Digits are fixed-width so countdowns and percentages don't jitter.
     static let text = systemFont(size: fontSize, weight: fontWeight)
-    /// Between regular and medium: light text on dark glass reads thinner than its weight, so
-    /// regular looks weak and medium looks heavy.
     static let fontSize: CGFloat = 14
     static let fontWeight: CGFloat = 470
 
@@ -47,19 +45,22 @@ enum Theme {
 
     /// Secondary and tertiary text.
     static let text2 = Color.primary.opacity(0.7)
-    static let text3 = Color.primary.opacity(0.5)
+    static let text3 = Color.primary.opacity(0.6)
 
-    /// The glass (see `GlassBodyView`): the blur under it, and how dark its face is.
+    /// Keep text readable even when the window underneath has the opposite appearance.
     static let glassBlur: Double = 6
-    static let glassFace: Double = 0.6
+    static func glassFace(for appearance: NSAppearance) -> NSColor {
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? .black.withAlphaComponent(0.6)
+            : .white.withAlphaComponent(0.82)
+    }
     /// Clear space around the glass inside the window, for its shadow (which reaches 33 pt
     /// below the glass and 23 pt to the sides: less room cuts it off in a hard line).
     static let shadowMargin: CGFloat = 36
 
     static let rowHeight: CGFloat = 24
     static let dotSize: CGFloat = 9
-    /// The pill is a capsule about 34 pt tall, so its corners are ~17 pt. The list uses the
-    /// same radius so expanding reads as one shape growing; rows sit 4 pt inside, concentric.
+    /// The compact pill clips to a capsule. Rows sit 4 pt inside the expanded list.
     static let listCornerRadius: CGFloat = 18
     static let listPadding: CGFloat = 4
     static let rowCornerRadius: CGFloat = min(listCornerRadius - listPadding, rowHeight / 2)

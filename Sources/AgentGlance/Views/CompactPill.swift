@@ -1,12 +1,10 @@
 import AgentGlanceCore
 import SwiftUI
 
-/// The resting view: one dot per session, a hairline divider, and the mic. With no source
-/// connected it says so (the open list offers "Connect…").
+/// One dot per session. The empty pill indicates whether a source is connected.
 struct CompactPill: View {
     let sessions: [Session]
     var connected = true
-    let onMic: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
@@ -19,14 +17,8 @@ struct CompactPill: View {
             ForEach(sessions) { session in
                 StatusDot(state: session.state, halted: session.isHalted)
             }
-            Rectangle()
-                .fill(.separator)
-                .frame(width: 0.5, height: 14)
-                .padding(.horizontal, 2)
-            MicButton(action: onMic)
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 6)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 10)
+        .frame(minHeight: 28)
     }
 }

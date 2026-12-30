@@ -28,9 +28,6 @@ final class AppModel {
     var compactView = AppSettings.compactView
     /// The open list's width, dragged by its right edge (height always fits every session).
     var listWidth = CGFloat(AppSettings.listWidth)
-    /// The session being dictated into, and the live transcript (Task 9).
-    var dictatingKey: SessionKey?
-    var transcript = ""
     /// Plan limits per provider (Claude, Codex), shown at the bottom of the open list.
     var usage: [Source: ProviderUsage] = [:]
     /// The hovered row whose preview is open, and the agent's latest words per session.
@@ -534,10 +531,10 @@ enum AppSettings {
 
     static var listWidth: Double {
         get {
-            let saved = defaults.double(forKey: "listWidth")
-            return PanelMetrics.clampedWidth(saved == 0 ? PanelMetrics.defaultWidth : saved)
+            PanelMetrics.restoredWidth(saved: defaults.double(forKey: "panelWidth"),
+                                       legacy: defaults.double(forKey: "listWidth"))
         }
-        set { set(PanelMetrics.clampedWidth(newValue), "listWidth") }
+        set { set(PanelMetrics.clampedWidth(newValue), "panelWidth") }
     }
 
     static var hooksConsentAsked: Bool {

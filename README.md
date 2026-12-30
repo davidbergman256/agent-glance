@@ -22,15 +22,16 @@ Requires macOS 26+. Works with Claude Code (desktop app, CLI, cloud) and the Cod
 1. Download the zip from [Releases](https://github.com/davidbergman256/agent-glance/releases/latest) and move **Agent Glance.app** to `/Applications` before opening it.
 2. If the release isn't notarized, macOS blocks the first open: use **Open Anyway** in System Settings → Privacy & Security, or `xattr -dr com.apple.quarantine "/Applications/Agent Glance.app"`.
 3. On first launch, pick what to connect. Claude Code and Codex hooks are pre-selected when found; usage limits and cloud sessions are off by default; the update check is on. **Not now** writes no hooks or files and turns everything off, the update check included.
-4. Approve the hooks when Codex asks. Grant Accessibility (dictation, ⌘-click) and Microphone when prompted.
+4. Approve the hooks when Codex asks. Grant Accessibility when prompted to use ⌘-click.
 
 ## Use
 
+The panel and compact pill follow the Mac’s light or dark appearance automatically.
+
 - **Click** a row to open the session (Claude app, Codex, or the terminal it runs in; the tab can't be picked).
-- **Reopen** an ended session with the circular arrow in place of the mic. If the desktop link is unavailable, you can copy a resume command for a session with a valid UUID. Run it in the project folder.
+- **Reopen** an ended session with the circular arrow beside its status. If the desktop link is unavailable, you can copy a resume command for a session with a valid UUID. Run it in the project folder.
 - **⌘-click** a Claude row to pop it out into a pinned window (needs Accessibility and the Claude app in English with its sidebar showing).
 - **Hover** the status text for the agent's latest words, or the full command/question on red and yellow rows.
-- **Mic** dictates on-device into that session; Return sends, Esc cancels. If delivery can't be verified, the text is copied instead.
 - **Usage limits** (optional): Claude 5-hour/weekly/per-model and Codex 5-hour/weekly, at the bottom of the list.
 
 | Keys | Action |
@@ -56,7 +57,6 @@ No telemetry or account. Network use, all optional:
   - its own entries in `~/.claude/settings.json` and `~/.codex/hooks.json`. The file is re-serialized with sorted keys, and the first change leaves a `.agentglance-bak` copy next to it (or next to a symlink's target).
   - `~/Library/Application Support/AgentGlance/` (mode 0700)
   - the `com.agentglance.app` defaults domain
-- **Dictation** runs on-device.
 
 Agent Glance is unofficial and not affiliated with Anthropic or OpenAI. It relies on undocumented hook payloads, session files and endpoints that may change. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -64,7 +64,7 @@ Agent Glance is unofficial and not affiliated with Anthropic or OpenAI. It relie
 
 - **No rows:** check the source's status line in the menu ("Hooks need repair" → click it). Already-running CLI sessions may need a restart.
 - **No Codex rows** — check that Codex is enabled in the menu. Active local threads should appear within a few seconds. Approve the hooks when Codex asks for permission so Agent Glance can also show tool and approval details.
-- **Dictation or ⌘-click broke after an update:** remove Agent Glance from Privacy & Security → Accessibility and add it back.
+- **⌘-click broke after an update:** remove Agent Glance from Privacy & Security → Accessibility and add it back.
 - **"isn't valid JSON":** fix the settings file (also fires if `hooks` isn't an object or an event it hooks isn't a list).
 - **Glass rendering issues:** `defaults write com.agentglance.app plainGlass -bool true`, then relaunch.
 - **Bug reports:** menu → Copy Debug Info (no logins, session titles, prompts or project paths) → Report an Issue.

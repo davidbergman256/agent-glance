@@ -27,10 +27,10 @@ private struct GlassBody: NSViewRepresentable {
 ///    without one, text in the window underneath shows through sharp enough to fight ours.
 /// 2. Liquid Glass in its "bubbles" preset (see `GlassVariant`): the standard glass turns
 ///    flat and frosted in a window that isn't active, and this panel never is.
-/// 3. A dark face, stopping just short of the rim so the rim stays bright, for white text.
+/// 3. A translucent face matching the panel appearance, inset to leave a glass rim.
 ///
 /// Layers 1 and 2's preset are private API, used only where `PrivateAPIPolicy` allows (macOS 26,
-/// `plainGlass` off). Elsewhere the panel is the public glass under the same dark face.
+/// `plainGlass` off). Elsewhere the panel is the public glass under the same face.
 final class GlassBodyView: NSView {
     var radius: CGFloat { didSet { needsLayout = true } }
     private let blur = BackdropBlurView(radius: Theme.glassBlur)
@@ -42,12 +42,21 @@ final class GlassBodyView: NSView {
         super.init(frame: .zero)
         GlassVariantBridge.apply(.bubbles, to: glass)
         face.wantsLayer = true
-        face.layer?.backgroundColor = NSColor.black.withAlphaComponent(Theme.glassFace).cgColor
         face.layer?.cornerCurve = .continuous
         for view in [blur, glass, face].compactMap({ $0 }) { addSubview(view) }
+        updateFace()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateFace()
+    }
+
+    private func updateFace() {
+        face.layer?.backgroundColor = Theme.glassFace(for: effectiveAppearance).cgColor
+    }
 
     override func layout() {
         super.layout()
@@ -62,7 +71,7 @@ final class GlassBodyView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    /// How much of the glass's edge the dark face leaves uncovered.
+    /// How much of the glass's edge the face leaves uncovered.
     private static let rim: CGFloat = 1.5
 }
 

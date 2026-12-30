@@ -50,6 +50,12 @@ final class DotNSView: NSView {
 
     override var wantsUpdateLayer: Bool { true }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        // The layer stores a resolved CGColor even when the session state hasn't changed.
+        needsDisplay = true
+    }
+
     override func layout() {
         super.layout()
         layer?.cornerRadius = bounds.width / 2

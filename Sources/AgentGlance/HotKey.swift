@@ -3,8 +3,7 @@ import os
 
 /// Global shortcuts via Carbon's RegisterEventHotKey: they work whichever app is in front, need no
 /// Accessibility permission, and cost nothing until pressed. Used for ⌥⌘A and ⌥⌘N while
-/// "Keyboard shortcuts" is on, and for Return / Enter / Esc only while dictating (so those keys
-/// reach the panel, not the front app).
+/// "Keyboard shortcuts" is on.
 @MainActor
 final class HotKeys {
     static let shared = HotKeys()

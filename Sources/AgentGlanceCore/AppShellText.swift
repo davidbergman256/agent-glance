@@ -100,7 +100,6 @@ public struct DebugInfo: Sendable {
     public var sources: [SourceLine] = []
     public var socketBound = false
     public var accessibility = ""
-    public var microphone = ""
     /// Preference name and value, e.g. ("showUsageLimits", "true").
     public var settings: [(String, String)] = []
     public var privateAPIAllowed = false
@@ -121,7 +120,6 @@ public struct DebugInfo: Sendable {
             "Translocated: \(AppLocation.isTranslocated(bundlePath: bundlePath)), in Applications: \(AppLocation.isInApplications(bundlePath: bundlePath, home: home))",
             "Hook socket bound: \(socketBound)",
             "Accessibility: \(accessibility)",
-            "Microphone: \(microphone)",
             "Private glass APIs: \(privateAPIAllowed ? "on" : "off")",
             "Keychain paused: \(keychainPaused)",
             "Rows: \(sessionCount)",

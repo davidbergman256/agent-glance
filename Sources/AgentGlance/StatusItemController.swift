@@ -120,11 +120,6 @@ final class StatusItemController: NSObject {
         } else {
             add(menu, "Accessibility: not allowed — Open Settings…", #selector(openAccessibilitySettings))
         }
-        switch Permissions.microphone {
-        case .authorized: add(menu, "Microphone: allowed", nil)
-        case .notDetermined: add(menu, "Microphone: asked when you first dictate", nil)
-        default: add(menu, "Microphone: not allowed — Open Settings…", #selector(openMicrophoneSettings))
-        }
         menu.addItem(.separator())
 
         add(menu, "Launch at login", #selector(toggleLaunchAtLogin), on: app?.launchesAtLogin == true)
@@ -157,7 +152,6 @@ final class StatusItemController: NSObject {
         app?.updates.scheduleAutomatic()
     }
     @objc private func openAccessibilitySettings() { NSWorkspace.shared.open(Permissions.accessibilitySettings) }
-    @objc private func openMicrophoneSettings() { NSWorkspace.shared.open(Permissions.microphoneSettings) }
     @objc private func about() { app?.showAbout() }
     @objc private func copyDebugInfo() { app?.copyDebugInfo() }
     @objc private func reportIssue() { app?.reportIssue() }

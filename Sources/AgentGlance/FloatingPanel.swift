@@ -20,7 +20,7 @@ final class FloatingPanel: NSPanel {
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         isReleasedWhenClosed = false
-        appearance = NSAppearance(named: .darkAqua)  // dark glass and white text in both modes
+        // Inherit the system appearance so AppKit and SwiftUI switch together.
         let host = NSHostingController(rootView: content)
         host.sizingOptions = []  // sized by fit(_:) so collapse animations aren't clipped
         host.view.wantsLayer = true
@@ -106,7 +106,7 @@ final class FloatingPanel: NSPanel {
     /// How long a collapse animation runs before the window shrinks to fit.
     static let shrinkDelay: TimeInterval = 0.32
 
-    /// Spare height the window keeps below the list. A preview or a dictation line opening
+    /// Spare height the window keeps below the list. A preview opening
     /// under a row grows the list into it, so the window itself doesn't resize: a resize can
     /// reach the screen a frame apart from the list's own layout, which shows as a jump.
     static let headroom: CGFloat = 260

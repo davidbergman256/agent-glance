@@ -1,15 +1,13 @@
 import AgentGlanceCore
 import SwiftUI
 
-/// One session: state dot, title, live status line, mic. Red and yellow rows get a tint.
+/// One session: state dot, title, live status line. Red and yellow rows get a tint.
 /// Clicking the row opens the session and keeps the row; hovering the dot turns it into a
 /// close button, the only way to remove a row by hand.
 struct SessionRow: View {
     let session: Session
-    var recording = false
     var statusWidth = PanelMetrics.statusMaxWidth
     let onFocus: () -> Void
-    let onMic: () -> Void
     var onClose: () -> Void = {}
     /// The pointer entered or left the status text (opens the row's preview).
     var onStatusHover: (Bool) -> Void = { _ in }
@@ -27,29 +25,29 @@ struct SessionRow: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-            statusText
-                .font(Theme.status)
-                .foregroundStyle(Theme.text2)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: statusWidth, alignment: .leading)
-                .frame(maxHeight: .infinity)
-                .contentShape(.rect)
-                .onHover(perform: onStatusHover)
-            if session.state == .ended && !recording {
-                Button(action: onFocus) {
-                    Image(systemName: "arrow.counterclockwise")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Theme.text2)
-                        .frame(width: 22, height: 22)
-                        .contentShape(.rect)
+            HStack(spacing: 4) {
+                statusText
+                    .font(Theme.status)
+                    .foregroundStyle(Theme.text2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if session.state == .ended {
+                    Button(action: onFocus) {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.text2)
+                            .frame(width: 22, height: 22)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Reopen session")
+                    .accessibilityLabel("Reopen session")
                 }
-                .buttonStyle(.plain)
-                .help("Reopen session")
-                .accessibilityLabel("Reopen session")
-            } else {
-                MicButton(recording: recording, action: onMic)
             }
+            .frame(width: statusWidth, alignment: .leading)
+            .frame(maxHeight: .infinity)
+            .contentShape(.rect)
+            .onHover(perform: onStatusHover)
         }
         .padding(.leading, 7.5)
         .padding(.trailing, 6)

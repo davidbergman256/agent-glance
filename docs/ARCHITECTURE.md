@@ -7,7 +7,7 @@ This is the maintainer's map of the app: where events come from, how a row's sta
 | Target | What it is |
 | --- | --- |
 | `AgentGlanceCore` | Pure logic with unit tests: the session state machine, hook installer, transcript parsing, usage and cloud parsing, persistence, deep links, policies. No AppKit. |
-| `AgentGlance` | The menu bar app: AppKit and SwiftUI, Accessibility, dictation, network clients, the menu. Kept thin; decisions that can be tested live in Core. |
+| `AgentGlance` | The menu bar app: AppKit and SwiftUI, Accessibility, network clients, the menu. Kept thin; decisions that can be tested live in Core. |
 | `agent-glance-hook` | A tiny Darwin-only binary the agents run on every hook event. No Foundation, so it starts fast. |
 
 Tests are in `Tests/AgentGlanceCoreTests` and cover Core only. Run them with `scripts/test.sh`.
@@ -52,7 +52,7 @@ Each row is a `Session` keyed by source and id, with one of five states (`workin
 - **Subagents.** While subagents run, the row says how many ("5 subagents") instead of whichever tool one of them just used. A permission one of them asks for keeps the row red while the others carry on, until that tool call itself runs (`permissionFor`).
 - **Background work.** When a turn ends with async subagents or background commands still running, the row stays working ("3 subagents", "2 tasks in background") until Claude Code writes each task's completion notice, or the session's process exits (`BackgroundTasks`).
 - **Halted turns.** A turn that stops because the plan's usage limit ran out shows a hollow gray ring, a dimmed title and `Limit · 2h 13m` counting down to the reset. Codex writes the failure to its session log. Claude Code reports `StopFailure` with an error code, with the transcript as a fallback. Cloud sessions use the provider’s limit notice in `status_line`. The full notice is available on hover. A turn that stops on another error shows `Stopped by an error`.
-- **Ended processes.** Both `SessionEnd` and the process check mark local rows `Ended`, including idle rows that had finished their last turn. Archiving in the Claude app also ends the local row. The process check compares the pid and recorded start time to handle pid reuse. Ended rows ignore late transcript reads and background counts and are excluded from automatic dictation and jump targets. A new prompt resumes the row.
+- **Ended processes.** Both `SessionEnd` and the process check mark local rows `Ended`, including idle rows that had finished their last turn. Archiving in the Claude app also ends the local row. The process check compares the pid and recorded start time to handle pid reuse. Ended rows ignore late transcript reads and background counts and are excluded from jump targets. A new prompt resumes the row.
 - **Titles and renames** come from the Claude app's session records and Codex's `session_index.jsonl`, watched with FSEvents. Until the app's own title exists, a stand-in from the transcript, first prompt or folder is shown. The Claude app rewrites a busy session's record many times a second, so a row is re-read at most every 0.25 s.
 - **Previews.** Pointing at a row's status text reads the agent's latest words from the transcript tail off the main thread (`TranscriptPreview`), plus the full command or question for a red or yellow row.
 
@@ -76,10 +76,10 @@ Cloud rows open `claude://claude.ai/epitaxy/<cse_id>` in the Claude app, or `htt
 
 macOS only lets the app that owns a window keep it on top, and the Claude app has no link that opens a session popped out. So Agent Glance drives the Claude app through Accessibility: the session's sidebar menu → Open in → New window, then the new window's "Keep window on top" pin. Keys are sent to the Claude app only (`CGEvent.postToPid`), and only while the menu item or pin they are meant for has the keyboard focus there. The session is found by its title, and the controls by their English labels. A session missing from the sidebar is first opened in the main window and popped out from there; if Claude isn't running it is started through the deep link and tried once more after 3 s. When something is missing, the session opens the normal way and a notice says why (`appNotRunning`, `needsAccessibility`, `controlsNotFound`, `notListed`). Codex rows open in Codex with a notice: its controls did not respond to Accessibility when tested.
 
-## Dictation and delivery
+## Dictation and delivery (disabled in the current build)
 
 - `Dictation` uses Apple's on-device `SpeechAnalyzer` with `DictationTranscriber`. The microphone runs only between start and finish or cancel. The speech model is downloaded by macOS on first use.
-- While dictating, Return, keypad Enter and Esc are registered as global hot keys, and released the moment dictation ends.
+- The panel has no dictation controls or recording shortcuts. The speech and delivery helpers remain in the source tree.
 - `MessageSender` opens the session and only types when the outcome is `.verified`, Accessibility is granted (requested at most once per launch, at the moment it is first needed) and the frontmost app's focused element is a text input (`DeliveryPlan`). For Codex, verification requires a matching window title and a final thread name. Paste and Return target the verified process. The same input must still be focused and the clipboard unchanged before Return. Anything else is copied, with a notice from `FocusOutcome.copiedNotice` saying where to paste.
 - The clipboard (`ClipboardPolicy`): the temporary item is marked `org.nspasteboard.TransientType` and `AutoGenerated` so clipboard managers skip it. A clipboard holding `org.nspasteboard.ConcealedType` (a password manager's) is never read or restored. The saved clipboard is put back only if nobody changed it since our write.
 
@@ -124,9 +124,9 @@ Nothing credentialed runs until the user has agreed in the first-run dialog and 
 
 ## Look
 
-The panel is a borderless, non-activating `NSPanel` at floating level on every Space, so it never takes keyboard focus. Its surface is Apple's Liquid Glass (`NSGlassEffectView`) in the one preset that stays glossy while the window is inactive, which this panel always is. That preset is private, set through a checked runtime call (`GlassVariant.swift`, adapted from LiquidGlassEffects, MIT). A window-server blur under the glass and a dark face over it keep text readable over any window. `BackgroundCursor` sets the undocumented `SetsCursorInBackground` connection property so resize cursors work while another app is in front.
+The panel is a borderless, non-activating `NSPanel` at floating level on every Space, so it never takes keyboard focus. Its surface is Apple's Liquid Glass (`NSGlassEffectView`) in the one preset that stays glossy while the window is inactive, which this panel always is. That preset is private, set through a checked runtime call (`GlassVariant.swift`, adapted from LiquidGlassEffects, MIT). The panel inherits the macOS appearance. When it changes, SwiftUI updates the text and meters, and AppKit refreshes the glass and dot layers. A window-server blur under the glass and a translucent white or black face over it keep text readable over other windows. `BackgroundCursor` sets the undocumented `SetsCursorInBackground` connection property so resize cursors work while another app is in front.
 
-All three private calls are made only when `PrivateAPIPolicy.allowedHere`: macOS major version 26 (the version they were tested on) and the `plainGlass` default is false. Otherwise the panel is the public `NSGlassEffectView` under the same dark face.
+All three private calls are made only when `PrivateAPIPolicy.allowedHere`: macOS major version 26 (the version they were tested on) and the `plainGlass` default is false. Otherwise the panel is the public `NSGlassEffectView` under the same translucent face.
 
 All text is the system font at one size (14 pt) and one weight (470, between regular and medium), with fixed-width digits. Hierarchy comes from opacity alone.
 

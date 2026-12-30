@@ -1,6 +1,5 @@
 import AgentGlanceCore
 import AppKit
-@preconcurrency import AVFoundation
 import os
 
 /// Where swallowed failures are logged (Console, subsystem com.agentglance.app). Never a token,
@@ -10,25 +9,12 @@ enum Log {
     static let hooks = Logger(subsystem: "com.agentglance.app", category: "hooks")
 }
 
-/// The privacy grants, read without asking for them (the menu shows them; asking happens
-/// when a feature first needs one).
+/// Read the Accessibility grant without prompting.
 @MainActor
 enum Permissions {
     static let accessibilitySettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-    static let microphoneSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
 
     static var accessibilityAllowed: Bool { AXIsProcessTrusted() }
-    static var microphone: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
-
-    static var microphoneText: String {
-        switch microphone {
-        case .authorized: "allowed"
-        case .notDetermined: "not asked yet"
-        case .denied: "not allowed"
-        case .restricted: "restricted"
-        @unknown default: "unknown"
-        }
-    }
 }
 
 extension AppDelegate {
@@ -46,7 +32,6 @@ extension AppDelegate {
         }
         info.socketBound = model.serverBound
         info.accessibility = Permissions.accessibilityAllowed ? "allowed" : "not allowed"
-        info.microphone = Permissions.microphoneText
         info.settings = AppSettings.summary + [("launchAtLogin", "\(launchesAtLogin)")]
         info.privateAPIAllowed = PrivateAPIPolicy.allowedHere
         info.keychainPaused = Credentials.keychainPaused
