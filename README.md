@@ -8,12 +8,12 @@ Each row starts with its app's logo, Claude's burst or Codex's blossom, and a sm
 
 | Logo | Meaning |
 | --- | --- |
-| Blue (pulsing) | Working |
+| White, or black in light mode (pulsing) | Working |
 | Red | Needs permission |
 | Yellow | Waiting on you (question, or a turn that needs your input) |
-| Green | Done, with the session still open |
-| Gray | Ended after the local session closed or its process exited |
-| Gray, with a note | `Limit · 2h 13m` until a plan limit resets, or `Stopped by an error` |
+| Gray | Done, with the session still open |
+| Gray, title dimmed | Ended after the local session closed or its process exited |
+| Gray, title dimmed, with a note | `Limit · 2h 13m` until a plan limit resets, or `Stopped by an error` |
 
 Rows stay until you close them (hover the logo → ×) or the Mac restarts. A cloud session that stopped on a limit or an error leaves after 30 minutes.
 

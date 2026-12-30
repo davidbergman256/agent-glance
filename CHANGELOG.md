@@ -20,6 +20,7 @@ First public release.
 ### Changed
 
 - One list without headings: each row shows its app's logo in the color of its state, and a small cloud when it runs there.
+- Symbols are black and white until a session needs you: red for a permission, yellow for a question.
 - Calmer layout: smaller statuses aligned right, and usage limits as numbers on one line.
 - A cloud session that stopped on a limit or an error leaves the list after 30 minutes.
 - Codex rows show what Codex is doing and turn yellow when it asks a question, read from its session log even when its hooks don't run.

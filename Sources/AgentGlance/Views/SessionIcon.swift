@@ -14,7 +14,7 @@ struct SessionIcon: View {
     @Environment(\.isMeasuringCopy) private var measuring
 
     var body: some View {
-        IconLayerView(source: source, color: halted ? .secondaryLabelColor : Theme.iconColor(state),
+        IconLayerView(source: source, color: halted ? .secondaryLabelColor : Theme.nsColor(state),
                       pulsing: state == .working && !measuring)
             .frame(width: Theme.iconSize, height: Theme.iconSize)
             .accessibilityHidden(true)

@@ -2,20 +2,24 @@ import AgentGlanceCore
 import AppKit
 import SwiftUI
 
-/// Colors and type: Apple system colors at full strength, one typeface, titles a step larger
+/// Colors and type: color only where a session needs you, one typeface, titles a step larger
 /// than everything around them.
 enum Theme {
+    /// A session's symbol: black and white until it needs you. White (black in light mode) while
+    /// it works, gray once it's done, red for a permission, yellow for a question.
     static func nsColor(_ state: SessionState) -> NSColor {
         switch state {
-        case .working: .systemBlue
-        case .permission: .systemRed
-        case .question: .systemYellow
-        case .done: .systemGreen
-        case .ended: .systemGray
+        case .working: adaptive(dark: hex(0xF2F2F2), light: hex(0x1A1A1C))
+        case .permission: adaptive(dark: hex(0xFF5247), light: hex(0xD92D20))
+        case .question: adaptive(dark: hex(0xFFD02E), light: hex(0xB87A00))
+        case .done, .ended: adaptive(dark: hex(0x77777D), light: hex(0x85858B))
         }
     }
 
-    static func color(_ state: SessionState) -> Color { Color(nsColor: nsColor(state)) }
+    private static func hex(_ rgb: Int) -> NSColor {
+        NSColor(srgbRed: CGFloat(rgb >> 16 & 0xFF) / 255, green: CGFloat(rgb >> 8 & 0xFF) / 255,
+                blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
+    }
 
     /// Row tint for sessions that need you; opaque enough to read over glass on any wallpaper.
     static func tint(_ state: SessionState) -> Color? {
@@ -43,12 +47,6 @@ enum Theme {
 
     private static func adaptive(dark: NSColor, light: NSColor) -> NSColor {
         NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
-    }
-
-    /// The state color for a logo: plain yellow is too faint on light glass.
-    static func iconColor(_ state: SessionState) -> NSColor {
-        state == .question
-            ? adaptive(dark: nsColor(state), light: NSColor(srgbRed: 0.75, green: 0.52, blue: 0, alpha: 1)) : nsColor(state)
     }
 
     /// Secondary and tertiary text.
