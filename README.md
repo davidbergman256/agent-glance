@@ -4,9 +4,9 @@ A floating macOS panel showing every Claude Code and Codex session: working, nee
 
 ![Agent Glance](docs/images/panel.png)
 
-Each row starts with the laptop or cloud its own app uses: local or cloud, Claude Code (warm text) or Codex (blue text). The icon's color is the state:
+Each row starts with its app's logo, Claude's burst or Codex's blossom, and a small cloud follows the title of a session running in the cloud. The logo's color is the state:
 
-| Icon | Meaning |
+| Logo | Meaning |
 | --- | --- |
 | Blue (pulsing) | Working |
 | Red | Needs permission |
@@ -15,7 +15,7 @@ Each row starts with the laptop or cloud its own app uses: local or cloud, Claud
 | Gray | Ended after the local session closed or its process exited |
 | Gray, with a note | `Limit · 2h 13m` until a plan limit resets, or `Stopped by an error` |
 
-Rows stay until you close them (hover the icon → ×) or the Mac restarts. A cloud session that stopped on a limit or an error leaves after 30 minutes.
+Rows stay until you close them (hover the logo → ×) or the Mac restarts. A cloud session that stopped on a limit or an error leaves after 30 minutes.
 
 ## Install
 

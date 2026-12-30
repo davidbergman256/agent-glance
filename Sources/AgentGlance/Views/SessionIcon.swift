@@ -2,11 +2,11 @@ import AgentGlanceCore
 import AppKit
 import SwiftUI
 
-/// The mark in front of a session: the laptop or cloud its own app uses for local and cloud
-/// sessions, in the color of its state. A working one pulses its opacity with a Core Animation
-/// layer animation: it runs in the window server (no per-frame work in the app) and can't leak
-/// into layout. A halted session (stopped on a usage limit or an error) is gray: nothing is
-/// running there, but it didn't finish either.
+/// The mark in front of a session: its app's logo (Claude's burst, Codex's blossom) in the
+/// color of its state. A working one pulses its opacity with a Core Animation layer animation:
+/// it runs in the window server (no per-frame work in the app) and can't leak into layout. A
+/// halted session (stopped on a usage limit or an error) is gray: nothing is running there, but
+/// it didn't finish either.
 struct SessionIcon: View {
     let source: Source
     let state: SessionState
@@ -30,74 +30,56 @@ struct EmptyDot: View {
     }
 }
 
-/// The four marks, drawn here as strokes in a unit square (y down) after the ones in the
-/// Claude and ChatGPT apps.
+/// An app's logo in one flat color, for the usage meters.
+struct AppMark: View {
+    let source: Source
+    let color: NSColor
+
+    var body: some View {
+        IconLayerView(source: source, color: color, pulsing: false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The two logos as filled shapes in a unit square (y down), drawn here after the apps' own.
 @MainActor
 enum SessionMark {
-    static func path(_ source: Source) -> CGPath {
-        switch source {
-        case .claude: claudeLaptop
-        case .cloud: claudeCloud
-        case .codex: codexLaptop
-        case .codexCloud: codexCloud
+    static func path(_ source: Source) -> CGPath { source.isCodex ? codex : claude }
+
+    /// Twelve rays, uneven in angle and length like Claude's.
+    private static let claude: CGPath = {
+        let rays: [(angle: CGFloat, length: CGFloat)] = [
+            (14, 0.98), (42, 1), (60, 0.96), (94, 0.96), (122, 0.97), (146, 0.92),
+            (182, 0.96), (216, 0.99), (244, 1.04), (280, 0.96), (312, 1), (352, 0.97),
+        ]
+        let width: CGFloat = 0.088, reach: CGFloat = 0.48
+        let lines = CGMutablePath()
+        for ray in rays {
+            let a = ray.angle * .pi / 180, r = ray.length * reach - width / 2
+            lines.move(to: CGPoint(x: 0.5, y: 0.5))
+            lines.addLine(to: CGPoint(x: 0.5 + r * cos(a), y: 0.5 + r * sin(a)))
         }
-    }
+        return lines.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1).normalized()
+    }()
 
-    /// A tall rounded screen over a shallow tray.
-    private static let claudeLaptop = draw(units: 960) { p in
-        p.move(to: CGPoint(x: 222, y: 594))
-        p.addLine(to: CGPoint(x: 222, y: 310))
-        p.addArc(tangent1End: CGPoint(x: 222, y: 198), tangent2End: CGPoint(x: 334, y: 198), radius: 88)
-        p.addArc(tangent1End: CGPoint(x: 738, y: 198), tangent2End: CGPoint(x: 738, y: 310), radius: 88)
-        p.addLine(to: CGPoint(x: 738, y: 594))
-        p.move(to: CGPoint(x: 126, y: 594))
-        p.addLine(to: CGPoint(x: 834, y: 594))
-        p.addArc(tangent1End: CGPoint(x: 834, y: 762), tangent2End: CGPoint(x: 700, y: 762), radius: 96)
-        p.addArc(tangent1End: CGPoint(x: 126, y: 762), tangent2End: CGPoint(x: 126, y: 594), radius: 96)
-        p.closeSubpath()
-    }
-
-    /// Three round lobes, the middle one highest.
-    private static let claudeCloud = draw(units: 960) { p in
-        arc(p, x: 304, y: 534, r: 180, from: 90, to: 269)
-        arc(p, x: 478, y: 374, r: 178, from: 187, to: 379)
-        arc(p, x: 690, y: 571, r: 143, from: 255, to: 450)
-        p.closeSubpath()
-    }
-
-    /// A wide screen on a base with a notch.
-    private static let codexLaptop = draw(units: 21) { p in
-        p.move(to: CGPoint(x: 3.1, y: 13.7))
-        p.addLine(to: CGPoint(x: 3.1, y: 7))
-        p.addArc(tangent1End: CGPoint(x: 3.1, y: 4.1), tangent2End: CGPoint(x: 6, y: 4.1), radius: 2.1)
-        p.addArc(tangent1End: CGPoint(x: 18.1, y: 4.1), tangent2End: CGPoint(x: 18.1, y: 7), radius: 2.1)
-        p.addLine(to: CGPoint(x: 18.1, y: 13.7))
-        p.move(to: CGPoint(x: 2.26, y: 13.7))
-        for (x, y) in [(8.0, 13.7), (8.9, 14.15), (12.3, 14.15), (13.2, 13.7), (18.94, 13.7)] { p.addLine(to: CGPoint(x: x, y: y)) }
-        p.addArc(tangent1End: CGPoint(x: 18.94, y: 16.6), tangent2End: CGPoint(x: 16, y: 16.6), radius: 1.67)
-        p.addArc(tangent1End: CGPoint(x: 2.26, y: 16.6), tangent2End: CGPoint(x: 2.26, y: 13.7), radius: 1.67)
-        p.closeSubpath()
-    }
-
-    /// A flatter cloud with one large lobe.
-    private static let codexCloud = draw(units: 16) { p in
-        arc(p, x: 4.67, y: 8.66, r: 3.33, from: 90, to: 258)
-        arc(p, x: 8, y: 6.7, r: 4.04, from: 199, to: 356)
-        arc(p, x: 12, y: 9.34, r: 2.66, from: 270, to: 450)
-        p.closeSubpath()
-    }
-
-    private static func draw(units: CGFloat, _ body: (CGMutablePath) -> Void) -> CGPath {
-        let path = CGMutablePath()
-        body(path)
-        var scale = CGAffineTransform(scaleX: 1 / units, y: 1 / units)
-        return path.copy(using: &scale) ?? path
-    }
-
-    /// Clockwise as seen on screen (y down), angles in degrees from the right.
-    private static func arc(_ p: CGMutablePath, x: CGFloat, y: CGFloat, r: CGFloat, from: CGFloat, to: CGFloat) {
-        p.addArc(center: CGPoint(x: x, y: y), radius: r, startAngle: from * .pi / 180, endAngle: to * .pi / 180, clockwise: false)
-    }
+    /// Six round petals with a `>_` prompt cut out.
+    private static let codex: CGPath = {
+        let petals: [(x: CGFloat, y: CGFloat)] = [(470, 355), (628, 395), (669, 550), (553, 668), (396, 628), (355, 472)]
+        let blossom = CGMutablePath()
+        for p in petals { blossom.addEllipse(in: CGRect(x: p.x - 150, y: p.y - 150, width: 300, height: 300)) }
+        blossom.addRect(CGRect(x: 440, y: 440, width: 144, height: 144))
+        let prompt = CGMutablePath()
+        prompt.move(to: CGPoint(x: 374, y: 425))
+        prompt.addLine(to: CGPoint(x: 424, y: 512))
+        prompt.addLine(to: CGPoint(x: 374, y: 599))
+        prompt.move(to: CGPoint(x: 530, y: 599))
+        prompt.addLine(to: CGPoint(x: 652, y: 599))
+        let cut = prompt.copy(strokingWithWidth: 62, lineCap: .round, lineJoin: .round, miterLimit: 1)
+        let shape = blossom.normalized().subtracting(cut)
+        var unit = CGAffineTransform(scaleX: 0.9 / 614, y: 0.9 / 614).translatedBy(x: -512, y: -512)
+            .concatenating(CGAffineTransform(translationX: 0.5, y: 0.5))
+        return shape.copy(using: &unit) ?? shape
+    }()
 }
 
 private struct IconLayerView: NSViewRepresentable {
@@ -121,11 +103,7 @@ final class IconNSView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        shape.fillColor = nil
-        shape.lineWidth = Theme.iconStroke
-        shape.lineCap = .round
-        shape.lineJoin = .round
-        shape.actions = ["path": NSNull(), "strokeColor": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        shape.actions = ["path": NSNull(), "fillColor": NSNull(), "bounds": NSNull(), "position": NSNull()]
         layer?.addSublayer(shape)
     }
 
@@ -152,7 +130,7 @@ final class IconNSView: NSView {
 
     /// Resolves the (dynamic) system color for the current light or dark appearance.
     override func updateLayer() {
-        effectiveAppearance.performAsCurrentDrawingAppearance { shape.strokeColor = color.cgColor }
+        effectiveAppearance.performAsCurrentDrawingAppearance { shape.fillColor = color.cgColor }
     }
 
     private func redraw() {

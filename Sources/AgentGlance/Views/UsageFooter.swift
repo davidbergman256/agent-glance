@@ -1,11 +1,11 @@
 import AgentGlanceCore
 import SwiftUI
 
-/// Plan limits at the bottom of the open list. Each window wraps as a complete
-/// small meter ("5h ▬▬── 13%"), laid out as a grid so the providers' meters line up in
-/// columns. A used-up limit shows a clock and the time to its reset in place of its bar and
-/// number ("⟲ 2h 14m", or the weekday when a day or more away). Hover a meter for the exact
-/// reset time and, when the last refresh failed, why ("Last refresh failed: HTTP 503").
+/// Plan limits at the bottom of the open list, after each app's logo: on one line when they
+/// fit, else a line per app. Each window wraps as a whole ("5h 13%"). A used-up limit shows a
+/// clock and the time to its reset in place of its number ("⟲ 2h 14m", or the weekday when a day
+/// or more away). Hover a meter for the exact reset time and, when the last refresh failed, why
+/// ("Last refresh failed: HTTP 503").
 struct UsageFooter: View {
     let usage: [ProviderUsage]
     /// Why each provider's last live refresh failed (`UsagePoller.failures`).
@@ -14,20 +14,28 @@ struct UsageFooter: View {
     var body: some View {
         // Ticks only matter for countdowns; the numbers otherwise change with each poll.
         TimelineView(.periodic(from: .now, by: 15)) { context in
-            // Measure the actual labels, values and countdowns. Keep each bar
-            // with its label and percentage as the panel narrows.
+            // Measure the actual labels, values and countdowns. Keep each
+            // label with its percentage as the panel narrows.
             ViewThatFits(in: .horizontal) {
-                UsageGrid(usage: usage, failures: failures, now: context.date)
-                UsageGrid(usage: usage, failures: failures, now: context.date, metersPerRow: 2)
-                UsageGrid(usage: usage, failures: failures, now: context.date, metersPerRow: 1)
+                HStack(spacing: 0) {
+                    ForEach(usage, id: \.source) { provider in
+                        if provider.source != usage.first?.source { Spacer(minLength: 14) }
+                        UsageMeters(usage: [provider], failures: failures, now: context.date)
+                    }
+                }
+                UsageMeters(usage: usage, failures: failures, now: context.date)
+                UsageMeters(usage: usage, failures: failures, now: context.date, metersPerRow: 2)
+                UsageMeters(usage: usage, failures: failures, now: context.date, metersPerRow: 1)
             }
         }
+        .padding(.leading, Theme.rowLeading)
+        .padding(.trailing, Theme.rowTrailing)
         .padding(.top, 5)
-        .padding(.bottom, 5)
+        .padding(.bottom, 6)
     }
 }
 
-private struct UsageGrid: View {
+private struct UsageMeters: View {
     @Environment(\.colorScheme) private var colorScheme
     let usage: [ProviderUsage]
     let failures: [Source: UsageFailure]
@@ -36,19 +44,22 @@ private struct UsageGrid: View {
 
     var body: some View {
         let rows = PanelMetrics.usageRows(usage, columns: metersPerRow)
-        Grid(alignment: .leading, horizontalSpacing: 4, verticalSpacing: 3) {
+        VStack(alignment: .leading, spacing: 3) {
             ForEach(rows.indices, id: \.self) { index in
                 let row = rows[index]
-                GridRow {
+                HStack(spacing: 4) {
                     if let provider = row.heading {
                         let stale = now.timeIntervalSince(provider.fetchedAt) > 600
-                        Text(provider.source == .codex ? "Codex" : "Claude")
-                            .foregroundStyle(Theme.text3)
-                            .padding(.trailing, 6)
+                        AppMark(source: provider.source, color: .secondaryLabelColor)
+                            .frame(width: 12, height: 12)
+                            .frame(width: Theme.iconSize)
+                            .padding(.trailing, Theme.iconGap - 4)
+                            .accessibilityElement()
+                            .accessibilityLabel(provider.source.isCodex ? "Codex usage" : "Claude usage")
                             .help(Self.joined(stale ? "As of \(provider.fetchedAt.formatted(date: .omitted, time: .shortened))" : "",
                                               failures[provider.source]?.hoverText))
                     } else {
-                        Color.clear.frame(width: 0, height: 0)
+                        Color.clear.frame(width: Theme.iconSize + Theme.iconGap - 4, height: 0)
                     }
                     ForEach(row.meters.indices, id: \.self) { column in
                         let meter = row.meters[column]
@@ -60,11 +71,9 @@ private struct UsageGrid: View {
         }
         .font(Theme.status)
         .fixedSize()
-        .padding(.horizontal, 10)
     }
 
-    /// Three grid cells per window: label, bar, value. The value column is trailing-aligned so
-    /// "6%" and "17%" end at the same place.
+    /// A window's label and how much of it is used.
     @ViewBuilder
     private func meterCells(_ meter: PanelMetrics.UsageRow.Meter, shared: Bool, first: Bool) -> some View {
         let window = meter.window
@@ -76,15 +85,12 @@ private struct UsageGrid: View {
         Text(window.label)
             .lineLimit(1)
             .frame(maxWidth: metersPerRow == 1 ? 62 : nil, alignment: .leading)
-            // Space only between meters. The final percent ends at the grid edge,
-            // so ViewThatFits measures the same inset on both sides.
-            .padding(.leading, first ? 0 : 8)
+            .padding(.leading, first ? 0 : 7)  // space only between meters
             .accessibilityLabel(prefix + window.label)
             .foregroundStyle(Theme.text2)
             .help(tip)
         if let reset = exhaustedReset(window) {
-            // A used-up limit: a clock and the time until it resets, in the slots of the bar
-            // and the number (they span both, so no column moves and nothing else is shown).
+            // A used-up limit: a clock and the time until it resets in place of the number.
             HStack(spacing: 3) {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.system(size: 10.5, weight: .medium))
@@ -93,28 +99,16 @@ private struct UsageGrid: View {
                     .lineLimit(1)
             }
             .foregroundStyle(critical)
-            .gridCellColumns(2)
-            .gridCellAnchor(.leading)
             .help(tip)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(prefix + "\(window.label) limit reached, resets \(UsageLimits.resetText(reset))")
         } else {
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.12))
-                Capsule().fill(color(window))
-                    .frame(width: max(2, barWidth * min(window.percent(at: now), 100) / 100))
-            }
-            .frame(width: barWidth, height: 4)
-            .help(tip)
             Text("\(Int(window.percent(at: now).rounded()))%")
                 .foregroundStyle(window.percent(at: now) >= 75 ? color(window) : .primary)
                 .monospacedDigit()
-                .gridColumnAlignment(.trailing)
                 .help(tip)
         }
     }
-
-    private let barWidth: CGFloat = 30
 
     private func exhaustedReset(_ window: UsageWindow) -> Date? {
         window.isExhausted(at: now) ? window.resetsAt : nil

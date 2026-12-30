@@ -51,7 +51,7 @@ Each row is a `Session` keyed by source and id, with one of five states (`workin
 - **Waiting on you after a turn.** A finished Claude turn that ends on the Claude app's closing question (with buttons), or whose summary says it is blocked on you, turns the row yellow with what it needs. No hook reports this; it is read from the Claude app's session record (`ClaudeSessionIndex.appState`).
 - **Subagents.** While subagents run, the row says how many ("5 subagents") instead of whichever tool one of them just used. A permission one of them asks for keeps the row red while the others carry on, until that tool call itself runs (`permissionFor`).
 - **Background work.** When a turn ends with async subagents or background commands still running, the row stays working ("3 subagents", "2 tasks in background") until Claude Code writes each task's completion notice, or the session's process exits (`BackgroundTasks`).
-- **Halted turns.** A turn that stops because the plan's usage limit ran out shows a gray icon, a dimmed title and `Limit · 2h 13m` counting down to the reset. Codex writes the failure to its session log. Claude Code reports `StopFailure` with an error code, with the transcript as a fallback. Cloud sessions use the provider’s limit notice in `status_line`. The full notice is available on hover. A turn that stops on another error shows `Stopped by an error`.
+- **Halted turns.** A turn that stops because the plan's usage limit ran out shows a gray logo, a dimmed title and `Limit · 2h 13m` counting down to the reset. Codex writes the failure to its session log. Claude Code reports `StopFailure` with an error code, with the transcript as a fallback. Cloud sessions use the provider’s limit notice in `status_line`. The full notice is available on hover. A turn that stops on another error shows `Stopped by an error`.
 - **Ended processes.** Both `SessionEnd` and the process check mark local rows `Ended`, including idle rows that had finished their last turn. Archiving in the Claude app also ends the local row. The process check compares the pid and recorded start time to handle pid reuse. Ended rows ignore late transcript reads and background counts and are excluded from jump targets. A new prompt resumes the row.
 - **Titles and renames** come from the Claude app's session records and Codex's `session_index.jsonl`, watched with FSEvents. Until the app's own title exists, a stand-in from the transcript, first prompt or folder is shown. The Claude app rewrites a busy session's record many times a second, so a row is re-read at most every 0.25 s.
 - **Previews.** Pointing at a row's status text reads the agent's latest words from the transcript tail off the main thread (`TranscriptPreview`), plus the full command or question for a red or yellow row.
@@ -93,7 +93,7 @@ Nothing credentialed runs until the user has agreed in the first-run dialog and 
 - Polled once a minute, and when the list opens if the numbers are older than 20 s. Each provider is asked at most once a minute. A 429 backs off 2, 4, 8, 16 then 30 minutes (or the server's Retry-After if longer). Any other 4xx except 401/403 backs off 30 minutes. A refused login is tried again at the normal pace, since the owning tool renews it on its own.
 - `liveFetchAllowed` gates every login read and request. While it is false the poller drops any remembered login. Codex's fallback, the limits Codex last wrote into its own session logs (`~/.codex/sessions/YYYY/MM/DD/*.jsonl`, `"rate_limits"`), is local and runs only while **Show usage limits** and the Codex source are both on. Turning usage limits off leaves local session tracking independent.
 - Why the last live fetch failed (`UsageFailure`: no login, keychain unavailable, an HTTP status, an unrecognized response, offline) is shown in the meter's hover text.
-- The footer lines meters up in columns, turns them orange at 75% and red at 90%, dims numbers older than 10 minutes, and replaces a used-up limit's bar with a clock and the time to its reset (`2h 14m`, or a weekday when a day or more away).
+- The footer puts both apps on one line when they fit, turns the numbers orange at 75% and red at 90%, dims numbers older than 10 minutes, and replaces a used-up limit's number with a clock and the time to its reset (`2h 14m`, or a weekday when a day or more away).
 
 ### Cloud sessions (`CloudPoller`, `CloudSessions`, `CodexCloud`)
 
@@ -122,9 +122,9 @@ The panel is a borderless, non-activating `NSPanel` at floating level on every S
 
 All three private calls are made only when `PrivateAPIPolicy.allowedHere`: macOS major version 26 (the version they were tested on) and the `plainGlass` default is false. Otherwise the panel is the public `NSGlassEffectView` under the same translucent face.
 
-Rows are one list: Claude's, then Codex's, local and cloud together. `SessionIcon` draws each app's own laptop or cloud as strokes in the state color, and `Theme.ink` tints the row's text a light orange for Claude and a light blue for Codex (dark versions in light mode).
+Rows are one list: Claude's, then Codex's, local and cloud together. `SessionIcon` draws each app's logo in the state color; a small cloud follows the title of a cloud session.
 
-All text is the system font at one size (14 pt) and one weight (470, between regular and medium), with fixed-width digits. Hierarchy comes from opacity alone.
+All text is the system font at one weight (470, between regular and medium), with fixed-width digits: titles at 14 pt, everything else at 12 pt and dimmer.
 
 ## Build and release
 

@@ -1,9 +1,9 @@
 import AgentGlanceCore
 import SwiftUI
 
-/// One session: its icon in the color of its state, title, live status line, all in a hint of
-/// the provider's color. Red and yellow rows get a tint.
-/// Clicking the row opens the session and keeps the row; hovering the icon turns it into a
+/// One session: its app's logo in the color of its state, title (with a small cloud when it runs
+/// there) and live status. Red and yellow rows get a tint.
+/// Clicking the row opens the session and keeps the row; hovering the logo turns it into a
 /// close button, the only way to remove a row by hand.
 struct SessionRow: View {
     let session: Session
@@ -19,18 +19,27 @@ struct SessionRow: View {
     var body: some View {
         HStack(spacing: Theme.iconGap) {
             CloseableIcon(session: session, onClose: onClose)
-            Text(session.title)
-                .font(Theme.title)
-                .foregroundStyle(ink.opacity(session.isHalted || session.state == .ended ? 0.7 : 1))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel("\(session.title), \(session.key.source.isCodex ? "Codex" : "Claude Code")\(session.key.source.isCloud ? ", cloud" : "")")
+            HStack(spacing: 5) {
+                Text(session.title)
+                    .font(Theme.title)
+                    .foregroundStyle(session.isHalted || session.state == .ended ? Theme.text2 : Color.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if session.key.source.isCloud {
+                    Image(systemName: "cloud")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.text3)
+                        .help("Runs in the cloud")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(session.title), \(session.key.source.isCodex ? "Codex" : "Claude Code")\(session.key.source.isCloud ? ", cloud" : "")")
             HStack(spacing: 4) {
                 statusText
                     .font(Theme.status)
-                    .foregroundStyle(ink.opacity(0.7))
+                    .foregroundStyle(session.state.needsUser ? Color.primary : Theme.text2)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if session.state == .ended {
@@ -46,13 +55,13 @@ struct SessionRow: View {
                     .accessibilityLabel("Reopen session")
                 }
             }
-            .frame(width: statusWidth, alignment: .leading)
+            .frame(width: statusWidth, alignment: .trailing)
             .frame(maxHeight: .infinity)
             .contentShape(.rect)
             .onHover(perform: onStatusHover)
         }
         .padding(.leading, Theme.rowLeading)
-        .padding(.trailing, 6)
+        .padding(.trailing, Theme.rowTrailing)
         .frame(height: Theme.rowHeight)
         .background {
             RoundedRectangle(cornerRadius: Theme.rowCornerRadius, style: .continuous)
@@ -67,8 +76,6 @@ struct SessionRow: View {
 }
 
 extension SessionRow {
-    private var ink: Color { Theme.ink(session.key.source) }
-
     /// The status, with a live countdown on a row stopped by a used-up limit.
     @ViewBuilder var statusText: some View {
         if session.isHalted, session.halt == .usageLimit, let reset = limitResetsAt {
@@ -83,7 +90,7 @@ extension SessionRow {
     }
 }
 
-/// The row's icon; under the pointer it becomes an × that closes the row.
+/// The row's logo; under the pointer it becomes an × that closes the row.
 struct CloseableIcon: View {
     let session: Session
     let onClose: () -> Void

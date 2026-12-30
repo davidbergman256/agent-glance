@@ -2,7 +2,8 @@ import AgentGlanceCore
 import AppKit
 import SwiftUI
 
-/// Colors and type: Apple system colors at full strength, one typeface at one size.
+/// Colors and type: Apple system colors at full strength, one typeface, titles a step larger
+/// than everything around them.
 enum Theme {
     static func nsColor(_ state: SessionState) -> NSColor {
         switch state {
@@ -25,10 +26,10 @@ enum Theme {
         }
     }
 
-    // One face, one size, one weight for every line of text. Hierarchy comes from opacity
-    // alone. Digits are fixed-width so countdowns and percentages don't jitter.
-    static let text = systemFont(size: fontSize, weight: fontWeight)
-    static let fontSize: CGFloat = 14
+    // One face and weight. Session titles lead; statuses, previews and meters are smaller and
+    // dimmer. Digits are fixed-width so countdowns and percentages don't jitter.
+    static let title = systemFont(size: 14, weight: fontWeight)
+    static let status = systemFont(size: 12, weight: fontWeight)
     static let fontWeight: CGFloat = 470
 
     /// The system font at any point on its weight axis (400 is regular, 510 medium), with
@@ -39,25 +40,12 @@ enum Theme {
         let descriptor = base.fontDescriptor.addingAttributes([.variation: [weightAxis: weight]])
         return Font(NSFont(descriptor: descriptor, size: size) ?? base)
     }
-    static let title = text
-    static let status = text
-
-    /// Text of a provider's sessions: the label color with a hint of Claude's orange, or of a
-    /// clear sky blue for Codex. Close enough to white (or black) to read as plainly.
-    static func ink(_ source: Source) -> Color { source.isCodex ? codexInk : claudeInk }
-    private static let claudeInk = ink(dark: (1.0, 0.84, 0.76), light: (0.42, 0.17, 0.08))
-    private static let codexInk = ink(dark: (0.74, 0.87, 1.0), light: (0.05, 0.23, 0.46))
-
-    private static func ink(dark: (CGFloat, CGFloat, CGFloat), light: (CGFloat, CGFloat, CGFloat)) -> Color {
-        Color(nsColor: adaptive(dark: NSColor(srgbRed: dark.0, green: dark.1, blue: dark.2, alpha: 1),
-                                light: NSColor(srgbRed: light.0, green: light.1, blue: light.2, alpha: 1)))
-    }
 
     private static func adaptive(dark: NSColor, light: NSColor) -> NSColor {
         NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
     }
 
-    /// The state color for an icon's thin strokes: yellow is too faint for them on light glass.
+    /// The state color for a logo: plain yellow is too faint on light glass.
     static func iconColor(_ state: SessionState) -> NSColor {
         state == .question
             ? adaptive(dark: nsColor(state), light: NSColor(srgbRed: 0.75, green: 0.52, blue: 0, alpha: 1)) : nsColor(state)
@@ -78,11 +66,11 @@ enum Theme {
     /// below the glass and 23 pt to the sides: less room cuts it off in a hard line).
     static let shadowMargin: CGFloat = 36
 
-    static let rowHeight: CGFloat = 23
+    static let rowHeight: CGFloat = 25
     static let iconSize: CGFloat = 16
-    static let iconStroke: CGFloat = 1.5
-    static let iconGap: CGFloat = 7
-    static let rowLeading: CGFloat = 7
+    static let iconGap: CGFloat = 8
+    static let rowLeading: CGFloat = 8
+    static let rowTrailing: CGFloat = 9
     /// The compact pill clips to a capsule. Rows sit 4 pt inside the expanded list.
     static let listCornerRadius: CGFloat = 18
     static let listPadding: CGFloat = 4
