@@ -26,7 +26,7 @@ extension AppDelegate {
         info.build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
         info.commit = bundle.object(forInfoDictionaryKey: "AGGitCommit") as? String ?? ""
         info.bundlePath = bundle.bundlePath
-        info.sources = Source.allCases.map {
+        info.sources = Source.choices.map {
             DebugInfo.SourceLine(source: $0, enabled: model.enabledSources.contains($0),
                                  hooksCurrent: hooksCurrent($0), lastEventAt: model.lastEventAt[$0])
         }

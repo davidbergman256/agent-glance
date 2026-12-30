@@ -5,7 +5,7 @@ public enum DeepLinks {
     public static func bundleId(_ source: Source) -> String {
         switch source {
         case .claude, .cloud: "com.anthropic.claudefordesktop"
-        case .codex: "com.openai.codex"
+        case .codex, .codexCloud: "com.openai.codex"
         }
     }
 
@@ -15,6 +15,7 @@ public enum DeepLinks {
     public static func url(for session: Session, claudeLocalId: String?) -> URL? {
         switch session.key.source {
         case .codex: URL(string: "codex://threads/\(session.key.id)")
+        case .codexCloud: URL(string: "codex://threads/\(session.key.id)?hostId=\(CodexCloud.hostId)")
         case .claude: claudeLocalId.flatMap { URL(string: "claude://claude.ai/epitaxy/\($0)") }
         case .cloud: URL(string: "claude://claude.ai/epitaxy/\(session.key.id)")
         }
@@ -27,13 +28,18 @@ public enum DeepLinks {
         switch key.source {
         case .claude: return "claude --resume \(key.id)"
         case .codex: return "codex resume \(key.id)"
-        case .cloud: return nil
+        case .cloud, .codexCloud: return nil
         }
     }
 
-    /// The claude.ai page for a cloud session, used when the Claude app isn't installed.
-    public static func webURL(cloudId: String) -> URL? {
-        URL(string: "https://claude.ai/code/\(cloudId)")
+    /// Where a cloud session is on the web, used when its app isn't installed: the session's
+    /// own page on claude.ai, or Codex Cloud's list.
+    public static func webURL(for key: SessionKey) -> URL? {
+        switch key.source {
+        case .cloud: URL(string: "https://claude.ai/code/\(key.id)")
+        case .codexCloud: URL(string: "https://chatgpt.com/codex/cloud")
+        case .claude, .codex: nil
+        }
     }
 }
 

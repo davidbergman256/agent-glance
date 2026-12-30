@@ -27,6 +27,7 @@ These findings come from logging every hook event in the Claude desktop app (Cod
 - **Tool names:** the shell tool is `Bash`. The question tool is **`request_user_input_async`**, with `tool_input.questions[].title` and `.options`. It returns `{"accepted": true}` straight away, and the turn ends with `Stop` while the question card is still waiting. The row stays yellow (`Session.awaitingAnswer`) until the next prompt.
 - **Session ids:** the hook's `session_id` is the thread id (for example `01a1b216-4632-7b80-84c3-a26990f6802f`).
 - **Deep link:** `codex://threads/<thread id>` opens exactly that thread. Confirmed by hand.
+- **Codex Cloud (2026-12-30):** `chatgpt.com/backend-api/wham/tasks/list` answers but is empty; the app now uses `codex-cloud-backend.chatgpt.com/grpc` (JSON in and out, 64-bit numbers as strings). An empty list comes back as `{"data": {}}`. No thread waiting on the user was seen live: the flag names come from the app's own code.
 
 ### What follows from this
 

@@ -4,20 +4,22 @@ A floating macOS panel showing every Claude Code and Codex session: working, nee
 
 ![Agent Glance](docs/images/panel.png)
 
-| Dot | Meaning |
+Each row starts with the laptop or cloud its own app uses: local or cloud, Claude Code (warm text) or Codex (blue text). The icon's color is the state:
+
+| Icon | Meaning |
 | --- | --- |
 | Blue (pulsing) | Working |
 | Red | Needs permission |
 | Yellow | Waiting on you (question, or a turn that needs your input) |
 | Green | Done, with the session still open |
 | Gray | Ended after the local session closed or its process exited |
-| Gray ring | `Limit · 2h 13m` until a plan limit resets, or `Stopped by an error` |
+| Gray, with a note | `Limit · 2h 13m` until a plan limit resets, or `Stopped by an error` |
 
-Rows stay until you close them (hover the dot → ×) or the Mac restarts.
+Rows stay until you close them (hover the icon → ×) or the Mac restarts. A cloud session that stopped on a limit or an error leaves after 30 minutes.
 
 ## Install
 
-Requires macOS 26+. Works with Claude Code (desktop app, CLI, cloud) and the Codex desktop app (Codex CLI uses the same hooks file; untested). Universal binary; Intel untested.
+Requires macOS 26+. Works with Claude Code (desktop app, CLI, cloud) and Codex (desktop app, cloud; the CLI uses the same hooks file, untested). Universal binary; Intel untested.
 
 1. Download the zip from [Releases](https://github.com/davidbergman256/agent-glance/releases/latest) and move **Agent Glance.app** to `/Applications` before opening it.
 2. If the release isn't notarized, macOS blocks the first open: use **Open Anyway** in System Settings → Privacy & Security, or `xattr -dr com.apple.quarantine "/Applications/Agent Glance.app"`.
@@ -49,6 +51,7 @@ No telemetry or account. Network use, all optional:
 | --- | --- |
 | `api.anthropic.com` | Show usage limits is on and Claude Code is connected, or Follow cloud sessions is on |
 | `chatgpt.com` | Show usage limits is on and Codex is connected |
+| `codex-cloud-backend.chatgpt.com` | Follow cloud sessions is on and Codex is connected |
 | `api.github.com` | Daily update check (on by default), or Check for Updates… |
 
 - **Logins:** borrowed read-only from what Claude Code (keychain item `Claude Code-credentials`, or the Claude app's processes) and Codex (`~/.codex/auth.json`) already store. They're never saved, and each is sent only to its own provider. Nothing is read until you enable a feature that needs it.

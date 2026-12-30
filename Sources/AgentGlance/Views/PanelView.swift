@@ -80,7 +80,7 @@ struct PanelView: View {
     }
 
     private var pill: some View {
-        CompactPill(sessions: model.store.sessions, connected: emptyState != .notConnected)
+        CompactPill(sessions: model.store.ordered, connected: emptyState != .notConnected)
     }
 
     private var list: some View {
@@ -88,22 +88,12 @@ struct PanelView: View {
             if model.store.sessions.isEmpty {
                 EmptyListView(state: emptyState, onConnect: onConnect)
             }
-            ForEach(sections, id: \.source) { section in
-                if model.store.showsSectionHeadings {
-                    Text(Theme.sourceName(section.source))
-                        .font(Theme.heading)
-                        .foregroundStyle(Theme.text3)
-                        .padding(.horizontal, 10)
-                        .padding(.top, 5)
-                        .padding(.bottom, 1)
-                }
-                ForEach(section.sessions) { session in
-                    SessionItem(model: model, session: session,
-                                onFocus: { onFocus(session) },
-                                onClose: { withAnimation(Self.motion) { onClose(session) } })
-                }
+            ForEach(model.store.ordered) { session in
+                SessionItem(model: model, session: session,
+                            onFocus: { onFocus(session) },
+                            onClose: { withAnimation(Self.motion) { onClose(session) } })
             }
-            if let problem = model.cloudProblem, model.store.sessions.contains(where: { $0.key.source == .cloud }) {
+            ForEach(staleCloud, id: \.self) { problem in
                 Text(problem)
                     .font(Theme.status)
                     .foregroundStyle(Theme.text3)
@@ -190,12 +180,10 @@ struct PanelView: View {
                       codexHasEvents: model.codexHasEvents)
     }
 
-    private struct Section { let source: Source; let sessions: [Session] }
-
-    private var sections: [Section] {
-        Source.allCases.compactMap { source in
-            let rows = model.store.sessions.filter { $0.key.source == source }
-            return rows.isEmpty ? nil : Section(source: source, sessions: rows)
+    /// Why cloud rows on show may be out of date.
+    private var staleCloud: [String] {
+        [Source.cloud, .codexCloud].compactMap { source in
+            model.store.sessions.contains { $0.key.source == source } ? model.cloudProblems[source] : nil
         }
     }
 
@@ -234,7 +222,7 @@ struct EmptyListView: View {
         switch state {
         case .notConnected:
             HStack(spacing: 8) {
-                StatusDot(state: nil)
+                EmptyDot()
                 Text("Not connected").font(Theme.status).foregroundStyle(Theme.text2)
                 Spacer(minLength: 8)
                 Text("Connect…")
@@ -253,7 +241,7 @@ struct EmptyListView: View {
         case .waiting(let message, let codexHint):
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    StatusDot(state: nil)
+                    EmptyDot()
                     Text(message).font(Theme.status).foregroundStyle(Theme.text2).lineLimit(2)
                 }
                 .frame(minHeight: Theme.rowHeight)
@@ -367,7 +355,7 @@ struct PreviewLine: View {
         .truncationMode(.tail)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, 29.5)
+        .padding(.leading, Theme.rowLeading + Theme.iconSize + Theme.iconGap)
         .padding(.trailing, 10)
         .padding(.top, 1)
         .padding(.bottom, 7)

@@ -167,11 +167,13 @@ struct SessionStoreTests {
         #expect(store.sessions[0].status.hasSuffix("…"))
     }
 
-    @Test func headingsOnlyWhenBothSources() throws {
+    @Test func claudeRowsComeFirstWithLocalAndCloudTogether() throws {
+        store.apply(try event("UserPromptSubmit", source: .codex, session: "x"), now: t0)
+        store.syncCloud([CloudSession(id: "y", title: "Y", state: .working, status: "Working", lastEventAt: t0, archived: false)],
+                        source: .codexCloud, now: t0)
+        store.syncCloud([CloudSession(id: "c", title: "C", state: .working, status: "Working", lastEventAt: t0, archived: false)], now: t0)
         store.apply(try event("UserPromptSubmit", source: .claude, session: "a"), now: t0)
-        #expect(store.showsSectionHeadings == false)
-        store.apply(try event("UserPromptSubmit", source: .codex, session: "b"), now: t0)
-        #expect(store.showsSectionHeadings == true)
+        #expect(store.ordered.map(\.key.id) == ["c", "a", "x", "y"])
     }
 
     @Test func titleBeforeLookupIsThePrompt() throws {

@@ -1,12 +1,17 @@
 import Foundation
 
-/// Where a session runs. `claude` and `codex` report through hooks; `cloud` (Claude Code
-/// sessions running on Anthropic's servers) is polled from the Claude Code API.
-public enum Source: String, Codable, Sendable, CaseIterable {
-    case claude, codex, cloud
+/// Where a session runs. `claude` and `codex` run on this Mac and report through hooks;
+/// `cloud` (Claude Code on Anthropic's servers) and `codexCloud` (Codex on OpenAI's) are polled.
+public enum Source: String, Codable, Sendable {
+    case claude, codex, cloud, codexCloud
+
+    /// What the user turns on and off. `cloud` stands for both providers' cloud sessions.
+    public static let choices: [Source] = [.claude, .codex, .cloud]
 
     /// Sources fed by hooks installed into the agent's settings file.
-    public var usesHooks: Bool { self != .cloud }
+    public var usesHooks: Bool { !isCloud }
+    public var isCloud: Bool { self == .cloud || self == .codexCloud }
+    public var isCodex: Bool { self == .codex || self == .codexCloud }
 }
 
 /// Any JSON value, used for free-form hook fields such as `tool_input`.

@@ -8,6 +8,7 @@ First public release.
 
 ### Added
 
+- Codex Cloud tasks, followed like Claude's cloud sessions.
 - Signed universal release builds, app icon, CI and a release workflow.
 - First-run consent dialog. Usage limits and cloud sessions are opt-in; "Not now" writes no hooks or files.
 - Daily GitHub update check (optional), plus Check for Updates….
@@ -18,6 +19,8 @@ First public release.
 
 ### Changed
 
+- One list without headings: each row shows its app's local or cloud icon in the color of its state, with Claude text tinted orange and Codex text blue.
+- A cloud session that stopped on a limit or an error leaves the list after 30 minutes.
 - Codex rows show what Codex is doing and turn yellow when it asks a question, read from its session log even when its hooks don't run.
 - Hooks run a stable helper copy in `~/Library/Application Support/AgentGlance/bin`: moving, updating or trashing the app no longer breaks them.
 - The hook installer keeps your hook order, skips no-op writes, follows symlinks, makes a backup first, and refuses files it can't read or parse.

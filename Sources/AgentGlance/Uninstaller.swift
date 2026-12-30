@@ -35,7 +35,7 @@ extension AppDelegate {
     }
 
     func uninstall() {
-        let backups = Source.allCases.compactMap(installer).map(\.backupURL)
+        let backups = Source.choices.compactMap(installer).map(\.backupURL)
             .filter { FileManager.default.fileExists(atPath: $0.path) }
         let alert = NSAlert()
         alert.messageText = "Uninstall Agent Glance?"
@@ -55,7 +55,7 @@ extension AppDelegate {
 
         // 1. Hooks, both agents, whether or not the source is on now. Every file is read
         //    first, so one that can't be changed stops the uninstall before anything is written.
-        let installers = Source.allCases.compactMap { source in installer(source).map { (source, $0) } }
+        let installers = Source.choices.compactMap { source in installer(source).map { (source, $0) } }
         for (source, installer) in installers {
             do { try installer.checkReadable() } catch {
                 hooksNotRemoved(source, installer: installer, error: error)

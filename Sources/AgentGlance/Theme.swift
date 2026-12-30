@@ -41,7 +41,27 @@ enum Theme {
     }
     static let title = text
     static let status = text
-    static let heading = text
+
+    /// Text of a provider's sessions: the label color with a hint of Claude's orange, or of a
+    /// clear sky blue for Codex. Close enough to white (or black) to read as plainly.
+    static func ink(_ source: Source) -> Color { source.isCodex ? codexInk : claudeInk }
+    private static let claudeInk = ink(dark: (1.0, 0.84, 0.76), light: (0.42, 0.17, 0.08))
+    private static let codexInk = ink(dark: (0.74, 0.87, 1.0), light: (0.05, 0.23, 0.46))
+
+    private static func ink(dark: (CGFloat, CGFloat, CGFloat), light: (CGFloat, CGFloat, CGFloat)) -> Color {
+        Color(nsColor: adaptive(dark: NSColor(srgbRed: dark.0, green: dark.1, blue: dark.2, alpha: 1),
+                                light: NSColor(srgbRed: light.0, green: light.1, blue: light.2, alpha: 1)))
+    }
+
+    private static func adaptive(dark: NSColor, light: NSColor) -> NSColor {
+        NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
+    }
+
+    /// The state color for an icon's thin strokes: yellow is too faint for them on light glass.
+    static func iconColor(_ state: SessionState) -> NSColor {
+        state == .question
+            ? adaptive(dark: nsColor(state), light: NSColor(srgbRed: 0.75, green: 0.52, blue: 0, alpha: 1)) : nsColor(state)
+    }
 
     /// Secondary and tertiary text.
     static let text2 = Color.primary.opacity(0.7)
@@ -58,8 +78,11 @@ enum Theme {
     /// below the glass and 23 pt to the sides: less room cuts it off in a hard line).
     static let shadowMargin: CGFloat = 36
 
-    static let rowHeight: CGFloat = 24
-    static let dotSize: CGFloat = 9
+    static let rowHeight: CGFloat = 23
+    static let iconSize: CGFloat = 16
+    static let iconStroke: CGFloat = 1.5
+    static let iconGap: CGFloat = 7
+    static let rowLeading: CGFloat = 7
     /// The compact pill clips to a capsule. Rows sit 4 pt inside the expanded list.
     static let listCornerRadius: CGFloat = 18
     static let listPadding: CGFloat = 4
@@ -69,7 +92,8 @@ enum Theme {
         switch source {
         case .claude: "Claude Code"
         case .codex: "Codex"
-        case .cloud: "Claude Code · Cloud"
+        case .cloud: "Cloud sessions"
+        case .codexCloud: "Codex Cloud"
         }
     }
 }

@@ -165,11 +165,8 @@ actor UsageClient {
 
     private func codexLive(authFile: URL) async -> UsageFetch {
         guard let auth = try? Data(contentsOf: authFile),
-              let obj = (try? JSONSerialization.jsonObject(with: auth)) as? [String: Any],
-              let tokens = obj["tokens"] as? [String: Any], let token = tokens["access_token"] as? String, !token.isEmpty
+              let headers = CodexLogin.headers(authFile: auth)
         else { return UsageFetch(report: .failed(.noLogin)) }
-        var headers = ["Authorization": "Bearer \(token)"]
-        if let account = tokens["account_id"] as? String { headers["ChatGPT-Account-Id"] = account }
         let answer = await get(UsageLimits.codexURL, headers: headers)
         codexRateLimited = answer.status == 429 ? codexRateLimited + 1 : 0
         codexNext = Date() + UsageLimits.nextAttemptDelay(status: answer.status, rateLimitedInARow: codexRateLimited,

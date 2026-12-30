@@ -22,8 +22,14 @@ final class AppModel {
     /// Whether the hook socket is listening (for Copy Debug Info).
     private(set) var serverBound = false
     /// Why cloud sessions can't be listed right now, if they can't.
-    var cloudProblem: String?
-    var enabledSources: Set<Source> = Set(Source.allCases.filter { AppSettings.isEnabled($0) })
+    /// Why each provider's cloud rows may be stale.
+    var cloudProblems: [Source: String] = [:]
+    /// Both, for the menu and the debug info.
+    var cloudProblem: String? {
+        let lines = [Source.cloud, .codexCloud].compactMap { cloudProblems[$0] }
+        return lines.isEmpty ? nil : lines.joined(separator: " · ")
+    }
+    var enabledSources: Set<Source> = Set(Source.choices.filter { AppSettings.isEnabled($0) })
     /// When true the panel rests as the pill and expands on hover; when false the list stays open.
     var compactView = AppSettings.compactView
     /// The open list's width, dragged by its right edge (height always fits every session).
@@ -42,13 +48,16 @@ final class AppModel {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private let watchers = TranscriptWatchers()
     @ObservationIgnored private let cloud = CloudPoller()
+    @ObservationIgnored private let codexCloud = CloudPoller(
+        client: CodexCloudClient(), busyInterval: CloudPollSchedule.codexBusyInterval,
+        goneMessage: "Codex Cloud unavailable: the API may have changed.")
     @ObservationIgnored let usagePoller = UsagePoller()
     @ObservationIgnored private var titleLookups: [SessionKey: Date] = [:]
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var titleWatch: FileWatch?
     /// When each source's last hook event arrived; read by the menu when it opens.
     @ObservationIgnored private(set) var lastEventAt: [Source: Date] =
-        Dictionary(uniqueKeysWithValues: Source.allCases.compactMap { s in AppSettings.lastEvent(s).map { (s, $0) } })
+        Dictionary(uniqueKeysWithValues: Source.choices.compactMap { s in AppSettings.lastEvent(s).map { (s, $0) } })
     /// Set by `stop()`: nothing may write to disk after it (the uninstaller deletes the files).
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var serverError: String?
@@ -66,15 +75,17 @@ final class AppModel {
         if let saved = Persistence.load() { store.restore(saved) }
         store.didChange = { [weak self] in self?.scheduleSave() }
         startServer()
-        cloud.busy = { [weak self] in
-            self?.store.sessions.contains { $0.key.source == .cloud && $0.state.isActive } ?? false
+        for (source, poller) in [(Source.cloud, cloud), (.codexCloud, codexCloud)] {
+            poller.busy = { [weak self] in
+                self?.store.sessions.contains { $0.key.source == source && $0.state.isActive } ?? false
+            }
+            poller.onSessions = { [weak self] rows in self?.store.syncCloud(rows, source: source, now: Date()) }
+            poller.onProblem = { [weak self] problem in
+                if self?.cloudProblems[source] != problem { self?.cloudProblems[source] = problem }
+            }
         }
-        cloud.onSessions = { [weak self] rows in
-            self?.store.syncCloud(rows, now: Date())
-        }
-        cloud.onProblem = { [weak self] problem in self?.cloudProblem = problem }
         // Credentialed work waits for the user's answer to the first-run question.
-        if enabledSources.contains(.cloud) && AppSettings.consentRecorded { cloud.start() }
+        updateCloud()
         // Usage polling is independent of local session tracking.
         usagePoller.sources = { [weak self] in
             guard let self, self.showUsageLimits else { return [] }
@@ -112,6 +123,7 @@ final class AppModel {
         watchers.stopAll()
         server?.stop()
         cloud.stop()
+        codexCloud.stop()
         usagePoller.stop()
         saveTask?.cancel()
         store.didChange = nil
@@ -158,12 +170,15 @@ final class AppModel {
     /// Cloud polling runs only with the user's consent and the cloud source on. Turning it on
     /// is also the user's retry: a keychain that refused earlier may be asked again.
     func setCloud(enabled: Bool) {
-        if enabled && AppSettings.consentRecorded {
-            Credentials.resetKeychainBackoff()
-            cloud.start()
-        } else {
-            cloud.stop()
-        }
+        if enabled && AppSettings.consentRecorded { Credentials.resetKeychainBackoff() }
+        updateCloud()
+    }
+
+    /// Follows cloud sessions as chosen. Codex's also need Codex itself on, whose login they use.
+    func updateCloud() {
+        let on = !stopped && enabledSources.contains(.cloud) && AppSettings.consentRecorded
+        if on { cloud.start() } else { cloud.stop() }
+        if on && enabledSources.contains(.codex) { codexCloud.start() } else { codexCloud.stop() }
     }
 
     /// "Show usage limits". Turning it on asks again right away (and lets a keychain that
@@ -232,7 +247,7 @@ final class AppModel {
     /// When the provider's used-up limits all reset (the latest of them), if any is used up.
     func limitResetsAt(for source: Source, now: Date = Date()) -> Date? {
         guard showUsageLimits else { return nil }
-        let provider = usage[source == .codex ? .codex : .claude]
+        let provider = usage[source.isCodex ? .codex : .claude]
         return provider?.windows.filter { $0.isExhausted(at: now) }.compactMap(\.resetsAt).max()
     }
 
@@ -309,7 +324,7 @@ final class AppModel {
     }
 
     private func refreshTitle(_ key: SessionKey, transcriptPath: String?, throttle: Bool = true) {
-        guard key.source != .cloud else { return }  // cloud titles come with every poll
+        guard !key.source.isCloud else { return }  // cloud titles come with every poll
         let now = Date()
         if throttle, let last = titleLookups[key], now.timeIntervalSince(last) < 3 { return }
         titleLookups[key] = now
@@ -320,7 +335,7 @@ final class AppModel {
                 app?.title.map { ($0, true) }
                     ?? transcriptPath.flatMap { Titles.claude(transcriptPath: URL(fileURLWithPath: $0)) }.map { ($0, false) }
             case .codex: Titles.codex(threadId: key.id).map { ($0, true) }
-            case .cloud: nil
+            case .cloud, .codexCloud: nil
             }
             await MainActor.run { [weak self] in
                 guard let self, self.titleLookups[key] == now else { return }
@@ -367,7 +382,7 @@ final class AppModel {
 
     /// Re-reads every hook session's title and app state (on launch).
     private func refreshTitlesNow() {
-        for s in store.sessions where s.key.source != .cloud { scheduleRefresh(s.key) }
+        for s in store.sessions where !s.key.source.isCloud { scheduleRefresh(s.key) }
     }
 
     /// Background commands and async subagents that outlive a turn keep the row working.
@@ -440,7 +455,7 @@ final class AppModel {
         if !FileManager.default.fileExists(atPath: Paths.socket.path) { startServer() }
         if ticks % 15 == 0 { watchTitleSources() }  // every 30 s: a title file that appeared since
         if ticks % 30 == 1 {
-            for s in store.sessions where s.key.source != .cloud && !s.titleIsFinal {
+            for s in store.sessions where !s.key.source.isCloud && !s.titleIsFinal {
                 refreshTitle(s.key, transcriptPath: s.transcriptPath, throttle: false)
             }
         }

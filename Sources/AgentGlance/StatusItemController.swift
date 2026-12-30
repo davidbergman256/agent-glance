@@ -34,7 +34,7 @@ final class StatusItemController: NSObject {
     }
 
     private func render() {
-        item.button?.image = Self.dotsImage(Array(model.store.sessions.prefix(Self.maxDots)))
+        item.button?.image = Self.dotsImage(Array(model.store.ordered.prefix(Self.maxDots)))
     }
 
     static func dotsImage(_ sessions: [Session]) -> NSImage {
@@ -102,7 +102,7 @@ final class StatusItemController: NSObject {
         menu.addItem(.separator())
 
         menu.addItem(.sectionHeader(title: "Sources"))
-        for source in Source.allCases {
+        for source in Source.choices {
             let enabled = model.enabledSources.contains(source)
             let entry = add(menu, Theme.sourceName(source), #selector(clickSource(_:)), on: enabled)
             entry.representedObject = source.rawValue

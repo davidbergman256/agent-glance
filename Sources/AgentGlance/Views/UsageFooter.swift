@@ -12,24 +12,17 @@ struct UsageFooter: View {
     var failures: [Source: UsageFailure] = [:]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.1))
-                .frame(height: 0.5)
-                .padding(.bottom, 3)
-                .padding(.horizontal, 10)
-            // Ticks only matter for countdowns; the numbers otherwise change with each poll.
-            TimelineView(.periodic(from: .now, by: 15)) { context in
-                // Measure the actual labels, values and countdowns. Keep each bar
-                // with its label and percentage as the panel narrows.
-                ViewThatFits(in: .horizontal) {
-                    UsageGrid(usage: usage, failures: failures, now: context.date)
-                    UsageGrid(usage: usage, failures: failures, now: context.date, metersPerRow: 2)
-                    UsageGrid(usage: usage, failures: failures, now: context.date, metersPerRow: 1)
-                }
+        // Ticks only matter for countdowns; the numbers otherwise change with each poll.
+        TimelineView(.periodic(from: .now, by: 15)) { context in
+            // Measure the actual labels, values and countdowns. Keep each bar
+            // with its label and percentage as the panel narrows.
+            ViewThatFits(in: .horizontal) {
+                UsageGrid(usage: usage, failures: failures, now: context.date)
+                UsageGrid(usage: usage, failures: failures, now: context.date, metersPerRow: 2)
+                UsageGrid(usage: usage, failures: failures, now: context.date, metersPerRow: 1)
             }
         }
-        .padding(.top, 2)
+        .padding(.top, 5)
         .padding(.bottom, 5)
     }
 }

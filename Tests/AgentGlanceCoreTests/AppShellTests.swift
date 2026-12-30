@@ -16,7 +16,7 @@ struct SettingsMigrationTests {
         withDefaults { d in
             #expect(!SettingsMigration.run(d))
             #expect(!SettingsMigration.consentRecorded(d))
-            for key in [SettingsKeys.showUsageLimits, SettingsKeys.checkForUpdates] + Source.allCases.map(SettingsKeys.source) {
+            for key in [SettingsKeys.showUsageLimits, SettingsKeys.checkForUpdates] + Source.choices.map(SettingsKeys.source) {
                 #expect(d.object(forKey: key) == nil, "\(key)")
             }
         }

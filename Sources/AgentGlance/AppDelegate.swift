@@ -169,8 +169,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 alert.addButton(withTitle: "Cancel")
                 NSApp.activate()
                 if alert.runModal() == .alertFirstButtonReturn { Clipboard.copy(command) }
-            } else if session.key.source == .cloud, outcome == .hostNotFound {
-                model.showNotice("Couldn’t open this cloud session in Claude or your browser.")
+            } else if session.key.source.isCloud, outcome == .hostNotFound {
+                model.showNotice("Couldn’t open this cloud session in its app or your browser.")
             } else if let notice = outcome.notice {
                 model.showNotice(notice)
             }
@@ -181,7 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Claude app's own pop-out (see `ClaudePopout`); where that can't be done the session opens
     /// the normal way and a notice says why.
     func pin(_ session: Session) {
-        guard session.key.source != .codex else {
+        guard !session.key.source.isCodex else {
             focus(session)
             model.showNotice("Codex has no pop-out Agent Glance can open.")
             return
@@ -243,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                     command: command, events: HookInstaller.claudeEvents)
         case .codex: HookInstaller(settingsURL: home.appendingPathComponent(".codex/hooks.json"),
                                    command: command, events: HookInstaller.codexEvents)
-        case .cloud: nil
+        case .cloud, .codexCloud: nil
         }
     }
 
@@ -282,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func installEnabledHooks() {
-        let wanted = Source.allCases.filter { $0.usesHooks && model.enabledSources.contains($0) }
+        let wanted = Source.choices.filter { $0.usesHooks && model.enabledSources.contains($0) }
         guard !wanted.isEmpty else { return }
         // Codex asks to trust hooks whose command changed; say so once, when ours move.
         let codexMoving = wanted.contains(.codex) && !AppSettings.codexRetrustNoticeShown
@@ -302,7 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppSettings.recordConsent()
         model.consentRecorded = true
         guard let choice else {
-            for source in Source.allCases where isAppBundle || !source.usesHooks {
+            for source in Source.choices where isAppBundle || !source.usesHooks {
                 AppSettings.setEnabled(source, false)
                 model.enabledSources.remove(source)
             }
@@ -313,7 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         if isAppBundle {
-            for source in Source.allCases where source.usesHooks {
+            for source in Source.choices where source.usesHooks {
                 setSource(source, enabled: choice.sources.contains(source))
             }
         } else {
@@ -345,6 +345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             AppSettings.setEnabled(source, enabled)
             if enabled { model.enabledSources.insert(source) } else { model.enabledSources.remove(source) }
+            if source == .codex { model.updateCloud() }
         } catch HookInstallerError.malformedSettings {
             Log.hooks.error("Refused to change \(source.rawValue, privacy: .public) settings: not the JSON shape expected")
             announce("Couldn't update \(Theme.sourceName(source)) settings: \(Self.displayPath(installer.settingsURL)) isn't valid JSON.")

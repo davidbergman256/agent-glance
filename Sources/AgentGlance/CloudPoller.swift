@@ -10,23 +10,34 @@ import Synchronization
 ///
 /// It signs in read-only with a login Claude already keeps current (see `Credentials`) and
 /// never renews or writes one itself. Nothing is read or asked before `start()`, which the app
-/// calls only once the user has agreed to follow cloud sessions.
+/// calls only once the user has agreed to follow cloud sessions. Codex Cloud tasks are followed
+/// the same way by a second poller with a `CodexCloudClient`.
 @MainActor
 final class CloudPoller {
     private var loop: Task<Void, Never>?
-    private let client = CloudClient()
+    private let client: any CloudListing
+    private let busyInterval: TimeInterval
+    private let goneMessage: String
     /// Polls faster while a cloud session is working or waiting.
     var busy: () -> Bool = { false }
     var onSessions: ([CloudSession]) -> Void = { _ in }
     var onProblem: (String?) -> Void = { _ in }
 
-    private var schedule = CloudPollSchedule()
+    private var schedule: CloudPollSchedule
+
+    init(client: any CloudListing = CloudClient(), busyInterval: TimeInterval = CloudPollSchedule.busyInterval,
+         goneMessage: String = CloudPollSchedule.unavailableMessage) {
+        self.client = client
+        self.busyInterval = busyInterval
+        self.goneMessage = goneMessage
+        schedule = CloudPollSchedule(busyInterval: busyInterval)
+    }
 
     var isRunning: Bool { loop != nil }
 
     func start() {
         guard loop == nil else { return }
-        schedule = CloudPollSchedule()
+        schedule = CloudPollSchedule(busyInterval: busyInterval)
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -45,7 +56,7 @@ final class CloudPoller {
     func stop() {
         loop?.cancel()
         loop = nil
-        schedule = CloudPollSchedule()
+        schedule = CloudPollSchedule(busyInterval: busyInterval)
         onProblem(nil)
         // Drop the login held in memory: turning cloud off withdraws the consent to use it.
         Task { [client] in await client.forget() }
@@ -62,7 +73,7 @@ final class CloudPoller {
             guard !Task.isCancelled else { return }
             // Keep the rows as they are; just say why they may be stale.
             schedule.recordFailure(status: problem.status, retryAfter: problem.retryAfter)
-            onProblem(schedule.givenUp ? CloudPollSchedule.unavailableMessage : problem.message)
+            onProblem(schedule.givenUp ? goneMessage : problem.message)
         }
     }
 }
@@ -74,7 +85,14 @@ struct CloudProblem: Error {
     var retryAfter: TimeInterval?
 }
 
-actor CloudClient {
+/// Lists one provider's cloud sessions.
+protocol CloudListing: Actor {
+    func list() async -> Result<[CloudSession], CloudProblem>
+    /// Drops anything held from the login.
+    func forget()
+}
+
+actor CloudClient: CloudListing {
     /// The login that worked last, and the account's organization (read from `~/.claude.json`
     /// once, not on every poll).
     private var token: String?
@@ -95,7 +113,7 @@ actor CloudClient {
         let started = generation
         if org == nil { org = Credentials.organizationId() }
         guard let org else {
-            return .failure(CloudProblem(message: "Cloud: no Claude organization in ~/.claude.json"))
+            return .failure(CloudProblem(message: "Claude cloud: no Claude organization in ~/.claude.json"))
         }
         let attempt = await Credentials.firstAccepted(remembered: token, attempt: { await self.fetch(token: $0, org: org) },
                                                       refused: { if case .failure(.unauthorized) = $0 { true } else { false } })
@@ -105,22 +123,22 @@ actor CloudClient {
             token = nil
             self.org = nil  // maybe signed in to another account since
             return .failure(CloudProblem(message: keychainPaused
-                ? "Cloud: the keychain didn't allow reading the Claude login"
-                : "Cloud: no current Claude login (open the Claude app, or run `claude`)"))
+                ? "Claude cloud: the keychain didn't allow reading the Claude login"
+                : "Claude cloud: no current Claude login (open the Claude app, or run `claude`)"))
         case .refused:
             token = nil
             self.org = nil
-            return .failure(CloudProblem(message: "Cloud: login refused", status: 401))
+            return .failure(CloudProblem(message: "Claude cloud: login refused", status: 401))
         case .accepted(let result, let login):
             if generation == started, !Task.isCancelled { token = login }
             switch result {
             case .success(let rows): return .success(await withAgentCounts(rows, token: login, org: org))
-            case .failure(.unauthorized): return .failure(CloudProblem(message: "Cloud: login refused", status: 401))
-            case .failure(.http(let code)): return .failure(CloudProblem(message: "Cloud: HTTP \(code)", status: code))
-            case .failure(.unrecognized): return .failure(CloudProblem(message: "Cloud: unrecognized response", status: 200))
-            case .failure(.offline): return .failure(CloudProblem(message: "Cloud: offline"))
+            case .failure(.unauthorized): return .failure(CloudProblem(message: "Claude cloud: login refused", status: 401))
+            case .failure(.http(let code)): return .failure(CloudProblem(message: "Claude cloud: HTTP \(code)", status: code))
+            case .failure(.unrecognized): return .failure(CloudProblem(message: "Claude cloud: unrecognized response", status: 200))
+            case .failure(.offline): return .failure(CloudProblem(message: "Claude cloud: offline"))
             case .failure(.rateLimited(let after)):
-                return .failure(CloudProblem(message: "Cloud: rate limited, retrying", status: 429, retryAfter: after))
+                return .failure(CloudProblem(message: "Claude cloud: rate limited, retrying", status: 429, retryAfter: after))
             }
         }
     }

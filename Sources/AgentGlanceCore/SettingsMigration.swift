@@ -37,7 +37,7 @@ public enum SettingsMigration {
     public static func run(_ defaults: UserDefaults) -> Bool {
         guard defaults.object(forKey: SettingsKeys.consentVersion) == nil,
               defaults.bool(forKey: SettingsKeys.hooksConsentAsked) else { return false }
-        let pinned = [SettingsKeys.showUsageLimits, SettingsKeys.checkForUpdates] + Source.allCases.map(SettingsKeys.source)
+        let pinned = [SettingsKeys.showUsageLimits, SettingsKeys.checkForUpdates] + Source.choices.map(SettingsKeys.source)
         for key in pinned where defaults.object(forKey: key) == nil {
             defaults.set(true, forKey: key)
         }

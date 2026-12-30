@@ -26,9 +26,9 @@ enum ConsentPrompt {
             Reads your Claude and Codex login on this Mac and asks api.anthropic.com and chatgpt.com \
             for your usage. These endpoints are unofficial.
             """, on: AppSettings.showUsageLimits)
-        let cloud = option("Follow Claude cloud sessions", caption: """
-            Reads your Claude login on this Mac and asks api.anthropic.com for your cloud sessions. \
-            This endpoint is unofficial.
+        let cloud = option("Follow cloud sessions", caption: """
+            Reads your Claude and Codex login on this Mac and asks api.anthropic.com and \
+            codex-cloud-backend.chatgpt.com for your cloud sessions. These endpoints are unofficial.
             """, on: AppSettings.isEnabled(.cloud) && AppSettings.consentRecorded)
         // Asked again (Connect… later), it keeps the answer the user already gave.
         let updates = option("Check for updates", caption: "Asks GitHub once a day whether a newer version is out.",

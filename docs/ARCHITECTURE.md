@@ -51,7 +51,7 @@ Each row is a `Session` keyed by source and id, with one of five states (`workin
 - **Waiting on you after a turn.** A finished Claude turn that ends on the Claude app's closing question (with buttons), or whose summary says it is blocked on you, turns the row yellow with what it needs. No hook reports this; it is read from the Claude app's session record (`ClaudeSessionIndex.appState`).
 - **Subagents.** While subagents run, the row says how many ("5 subagents") instead of whichever tool one of them just used. A permission one of them asks for keeps the row red while the others carry on, until that tool call itself runs (`permissionFor`).
 - **Background work.** When a turn ends with async subagents or background commands still running, the row stays working ("3 subagents", "2 tasks in background") until Claude Code writes each task's completion notice, or the session's process exits (`BackgroundTasks`).
-- **Halted turns.** A turn that stops because the plan's usage limit ran out shows a hollow gray ring, a dimmed title and `Limit · 2h 13m` counting down to the reset. Codex writes the failure to its session log. Claude Code reports `StopFailure` with an error code, with the transcript as a fallback. Cloud sessions use the provider’s limit notice in `status_line`. The full notice is available on hover. A turn that stops on another error shows `Stopped by an error`.
+- **Halted turns.** A turn that stops because the plan's usage limit ran out shows a gray icon, a dimmed title and `Limit · 2h 13m` counting down to the reset. Codex writes the failure to its session log. Claude Code reports `StopFailure` with an error code, with the transcript as a fallback. Cloud sessions use the provider’s limit notice in `status_line`. The full notice is available on hover. A turn that stops on another error shows `Stopped by an error`.
 - **Ended processes.** Both `SessionEnd` and the process check mark local rows `Ended`, including idle rows that had finished their last turn. Archiving in the Claude app also ends the local row. The process check compares the pid and recorded start time to handle pid reuse. Ended rows ignore late transcript reads and background counts and are excluded from jump targets. A new prompt resumes the row.
 - **Titles and renames** come from the Claude app's session records and Codex's `session_index.jsonl`, watched with FSEvents. Until the app's own title exists, a stand-in from the transcript, first prompt or folder is shown. The Claude app rewrites a busy session's record many times a second, so a row is re-read at most every 0.25 s.
 - **Previews.** Pointing at a row's status text reads the agent's latest words from the transcript tail off the main thread (`TranscriptPreview`), plus the full command or question for a red or yellow row.
@@ -70,7 +70,7 @@ Rows are saved to `sessions.json` and reloaded on launch. The file stores the bo
 4. Otherwise, if the process runs under Claude or Codex itself, that app is activated ("couldn't confirm the session").
 5. With no usable desktop link or host, a click on an ended session offers to copy `claude --resume <uuid>` or `codex resume <uuid>` if its id is a canonical UUID. The command is never executed automatically. A live session with no reachable host returns `hostNotFound`.
 
-Cloud rows open `claude://claude.ai/epitaxy/<cse_id>` in the Claude app, or `https://claude.ai/code/<id>` in the browser when the app isn't installed.
+Cloud rows open `claude://claude.ai/epitaxy/<cse_id>` in the Claude app, or `https://claude.ai/code/<id>` in the browser when the app isn't installed. Codex Cloud rows open `codex://threads/<id>?hostId=durable` (`durable` is the ChatGPT app's name for its cloud host), or `https://chatgpt.com/codex/cloud`.
 
 ### ⌘-click: the pinned pop-out (`ClaudePopout`)
 
@@ -95,11 +95,12 @@ Nothing credentialed runs until the user has agreed in the first-run dialog and 
 - Why the last live fetch failed (`UsageFailure`: no login, keychain unavailable, an HTTP status, an unrecognized response, offline) is shown in the meter's hover text.
 - The footer lines meters up in columns, turns them orange at 75% and red at 90%, dims numbers older than 10 minutes, and replaces a used-up limit's bar with a clock and the time to its reset (`2h 14m`, or a weekday when a day or more away).
 
-### Cloud sessions (`CloudPoller`, `CloudSessions`)
+### Cloud sessions (`CloudPoller`, `CloudSessions`, `CodexCloud`)
 
-- `GET https://api.anthropic.com/v1/code/sessions?limit=100` with the same Claude logins, plus `anthropic-version` and `x-organization-uuid` (from `~/.claude.json`, `oauthAccount.organizationUuid`).
-- Every 1 s while a cloud session is working or waiting, every 10 s otherwise. Failures back off up to a minute and a 429's Retry-After is honored (`CloudPollSchedule`). After 5 consecutive 404/410 answers polling stops with "Cloud sessions unavailable: the API may have changed." until the source is turned off and on.
-- Rows appear once a session runs or has activity after following started; archiving a session removes its row. Remote Control ("bridge") sessions are skipped, since they run on this Mac and hooks already report them.
+- Claude: `GET https://api.anthropic.com/v1/code/sessions?limit=100` with the same Claude logins, plus `anthropic-version` and `x-organization-uuid` (from `~/.claude.json`, `oauthAccount.organizationUuid`).
+- Codex: `POST https://codex-cloud-backend.chatgpt.com/grpc` with Codex's login, calling the read-only `ThreadService/ListThreads` for threads whose originator is `codex_cloud`. The same service lists ordinary ChatGPT conversations, which are never asked for. A thread's status is `active` (with a flag when it waits on an approval or an answer), `idle`, `notLoaded` or `systemError`. It is followed by its own `CloudPoller`, while both the cloud and Codex sources are on.
+- Every 1 s (Codex: 3 s) while a cloud session is working or waiting, every 10 s otherwise. Failures back off up to a minute and a 429's Retry-After is honored (`CloudPollSchedule`). After 5 consecutive 404/410 answers polling stops with "Cloud sessions unavailable: the API may have changed." until the source is turned off and on.
+- Rows appear once a session runs or has activity after following started; archiving a session removes its row, and so do 30 minutes after stopping on a limit or an error. Remote Control ("bridge") sessions are skipped, since they run on this Mac and hooks already report them.
 
 ### Update check (`UpdateChecker`)
 
@@ -117,9 +118,11 @@ Nothing credentialed runs until the user has agreed in the first-run dialog and 
 
 ## Look
 
-The panel is a borderless, non-activating `NSPanel` at floating level on every Space, so it never takes keyboard focus. Its surface is Apple's Liquid Glass (`NSGlassEffectView`) in the one preset that stays glossy while the window is inactive, which this panel always is. That preset is private, set through a checked runtime call (`GlassVariant.swift`, adapted from LiquidGlassEffects, MIT). The panel inherits the macOS appearance. When it changes, SwiftUI updates the text and meters, and AppKit refreshes the glass and dot layers. A window-server blur under the glass and a translucent white or black face over it keep text readable over other windows. `BackgroundCursor` sets the undocumented `SetsCursorInBackground` connection property so resize cursors work while another app is in front.
+The panel is a borderless, non-activating `NSPanel` at floating level on every Space, so it never takes keyboard focus. Its surface is Apple's Liquid Glass (`NSGlassEffectView`) in the one preset that stays glossy while the window is inactive, which this panel always is. That preset is private, set through a checked runtime call (`GlassVariant.swift`, adapted from LiquidGlassEffects, MIT). The panel inherits the macOS appearance. When it changes, SwiftUI updates the text and meters, and AppKit refreshes the glass and icon layers. A window-server blur under the glass and a translucent white or black face over it keep text readable over other windows. `BackgroundCursor` sets the undocumented `SetsCursorInBackground` connection property so resize cursors work while another app is in front.
 
 All three private calls are made only when `PrivateAPIPolicy.allowedHere`: macOS major version 26 (the version they were tested on) and the `plainGlass` default is false. Otherwise the panel is the public `NSGlassEffectView` under the same translucent face.
+
+Rows are one list: Claude's, then Codex's, local and cloud together. `SessionIcon` draws each app's own laptop or cloud as strokes in the state color, and `Theme.ink` tints the row's text a light orange for Claude and a light blue for Codex (dark versions in light mode).
 
 All text is the system font at one size (14 pt) and one weight (470, between regular and medium), with fixed-width digits. Hierarchy comes from opacity alone.
 
@@ -144,9 +147,9 @@ The bundle id is `com.agentglance.app` and must not change: macOS keys the Acces
 | `AgentGlanceCore/TranscriptSignals.swift`, `TranscriptWatchers.swift`, `TranscriptPreview.swift`, `BackgroundTasks.swift` | Reading transcripts and processes |
 | `AgentGlanceCore/Titles.swift`, `DeepLinks.swift` | Titles, Claude app session records, deep links |
 | `AgentGlanceCore/SessionHosting.swift`, `SystemSafety.swift` | Focus routing, private-API policy, permission texts |
-| `AgentGlanceCore/UsageLimits.swift`, `CloudSessions.swift`, `Persistence.swift` | Usage and cloud parsing and pacing, saved state |
+| `AgentGlanceCore/UsageLimits.swift`, `CloudSessions.swift`, `CodexCloud.swift`, `Persistence.swift` | Usage and cloud parsing and pacing, saved state |
 | `AgentGlanceCore/AppLocation.swift`, `AppVersion.swift` | Translocation check, version comparison |
 | `AgentGlance/AppDelegate.swift`, `AppModel.swift`, `StatusItemController.swift` | App lifecycle, consent, hooks, the menu |
 | `AgentGlance/SessionFocuser.swift`, `ClaudePopout.swift`, `SystemAccess.swift` | Opening sessions, the pop-out, the Accessibility permission |
-| `AgentGlance/UsagePoller.swift`, `CloudPoller.swift` | Network clients and logins |
+| `AgentGlance/UsagePoller.swift`, `CloudPoller.swift`, `CodexCloudClient.swift` | Network clients and logins |
 | `AgentGlance/FloatingPanel.swift`, `Views/` | The panel and its views |

@@ -14,7 +14,9 @@ public final class SessionStore {
     /// When cloud sessions were first followed (this boot). Older cloud sessions are only
     /// added while they actively run.
     public private(set) var cloudSince: Date?
-    /// Grace before `cloudSince`, so a session that just finished still shows up.
+    public private(set) var codexCloudSince: Date?
+    /// Grace before following started, so a session that just finished still shows up. Also how
+    /// long a cloud session that stopped on a limit or an error stays in the list.
     static let cloudGrace: TimeInterval = 30 * 60
     /// Called after every change (the app saves the table there).
     @ObservationIgnored public var didChange: (() -> Void)?
@@ -23,11 +25,15 @@ public final class SessionStore {
 
     public init() {}
 
-    public var showsSectionHeadings: Bool { Set(sessions.map(\.key.source)).count > 1 }
+    /// The rows as shown: Claude's, then Codex's, local and cloud together, each in the order
+    /// they appeared.
+    public var ordered: [Session] {
+        sessions.filter { !$0.key.source.isCodex } + sessions.filter(\.key.source.isCodex)
+    }
 
     public var snapshot: Persistence.Snapshot {
         Persistence.Snapshot(bootTime: Persistence.bootTime(), sessions: sessions, dismissedCloud: dismissedCloud,
-                             cloudSince: cloudSince, dismissedCodex: dismissedCodex)
+                             cloudSince: cloudSince, dismissedCodex: dismissedCodex, codexCloudSince: codexCloudSince)
     }
 
     public func restore(_ snapshot: Persistence.Snapshot) {
@@ -35,6 +41,7 @@ public final class SessionStore {
         dismissedCloud = snapshot.dismissedCloud
         dismissedCodex = snapshot.dismissedCodex
         cloudSince = snapshot.cloudSince
+        codexCloudSince = snapshot.codexCloudSince
     }
 
     public func apply(_ e: HookEvent, now: Date) {
@@ -363,7 +370,7 @@ public final class SessionStore {
     /// when it has new activity.
     public func dismiss(_ key: SessionKey) {
         guard let i = sessions.firstIndex(where: { $0.key == key }) else { return }
-        if key.source == .cloud { dismissedCloud[key.id] = sessions[i].cloudActivity ?? sessions[i].updatedAt }
+        if key.source.isCloud { dismissedCloud[key.id] = sessions[i].cloudActivity ?? sessions[i].updatedAt }
         if key.source == .codex { dismissedCodex[key.id] = max(Date(), sessions[i].updatedAt) }
         sessions.remove(at: i)
         changed()
@@ -461,15 +468,30 @@ public final class SessionStore {
 
     /// Merges a fresh cloud listing. A cloud session is added while it runs, or once it has
     /// activity after cloud sessions started being followed; it then stays, like any row,
-    /// until it is closed or archived.
-    public func syncCloud(_ cloud: [CloudSession], now: Date) {
+    /// until it is closed or archived. One that stopped on a limit or an error is news for
+    /// `cloudGrace` only: nothing runs there, and it would otherwise sit in the list for days.
+    public func syncCloud(_ cloud: [CloudSession], source: Source = .cloud, now: Date) {
         var dirty = false
-        if cloudSince == nil { cloudSince = now; dirty = true }
-        let since = (cloudSince ?? now).addingTimeInterval(-Self.cloudGrace)
+        let followedSince = source == .codexCloud ? codexCloudSince : cloudSince
+        if followedSince == nil {
+            if source == .codexCloud { codexCloudSince = now } else { cloudSince = now }
+            dirty = true
+        }
+        let since = (followedSince ?? now).addingTimeInterval(-Self.cloudGrace)
+        if source == .codexCloud {
+            // Archived and deleted Codex tasks simply leave the list, which holds the newest.
+            let listed = Set(cloud.map(\.id))
+            let oldest = cloud.count < CodexCloud.pageSize ? .distantPast : cloud.map(\.lastEventAt).min() ?? .distantPast
+            let before = sessions.count
+            sessions.removeAll { $0.key.source == source && !listed.contains($0.key.id) && ($0.cloudActivity ?? .distantPast) >= oldest }
+            if sessions.count != before { dirty = true }
+        }
         for c in cloud {
-            let key = SessionKey(source: .cloud, id: c.id)
+            let key = SessionKey(source: source, id: c.id)
             let index = sessions.firstIndex { $0.key == key }
-            if c.archived {
+            let stale = c.halt != nil && c.lastEventAt != .distantPast
+                && now.timeIntervalSince(c.lastEventAt) > Self.cloudGrace
+            if c.archived || stale {
                 if let index { sessions.remove(at: index); dirty = true }
                 continue
             }

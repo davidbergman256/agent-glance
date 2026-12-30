@@ -14,14 +14,16 @@ public enum Persistence {
         public var dismissedCodex: [String: Date]
         /// When cloud sessions were first followed since this boot.
         public var cloudSince: Date?
+        public var codexCloudSince: Date?
 
         public init(bootTime: Double, sessions: [Session], dismissedCloud: [String: Date], cloudSince: Date? = nil,
-                    dismissedCodex: [String: Date] = [:]) {
+                    dismissedCodex: [String: Date] = [:], codexCloudSince: Date? = nil) {
             self.bootTime = bootTime
             self.sessions = sessions
             self.dismissedCloud = dismissedCloud
             self.dismissedCodex = dismissedCodex
             self.cloudSince = cloudSince
+            self.codexCloudSince = codexCloudSince
         }
 
         /// Rows are read one by one: one that can't be read is dropped, not the whole table.
@@ -32,6 +34,7 @@ public enum Persistence {
             dismissedCloud = (try? c.decodeIfPresent([String: Date].self, forKey: .dismissedCloud)) ?? [:]
             dismissedCodex = (try? c.decodeIfPresent([String: Date].self, forKey: .dismissedCodex)) ?? [:]
             cloudSince = try? c.decodeIfPresent(Date.self, forKey: .cloudSince)
+            codexCloudSince = try? c.decodeIfPresent(Date.self, forKey: .codexCloudSince)
         }
     }
 

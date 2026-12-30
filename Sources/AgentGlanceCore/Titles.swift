@@ -51,7 +51,7 @@ public enum Titles {
         return switch source {
         case .claude: "New Claude Code session"
         case .codex: "New Codex session"
-        case .cloud: "Cloud session"
+        case .cloud, .codexCloud: "Cloud session"
         }
     }
 

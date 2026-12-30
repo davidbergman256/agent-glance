@@ -1,8 +1,9 @@
 import AgentGlanceCore
 import SwiftUI
 
-/// One session: state dot, title, live status line. Red and yellow rows get a tint.
-/// Clicking the row opens the session and keeps the row; hovering the dot turns it into a
+/// One session: its icon in the color of its state, title, live status line, all in a hint of
+/// the provider's color. Red and yellow rows get a tint.
+/// Clicking the row opens the session and keeps the row; hovering the icon turns it into a
 /// close button, the only way to remove a row by hand.
 struct SessionRow: View {
     let session: Session
@@ -16,19 +17,20 @@ struct SessionRow: View {
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            CloseableDot(state: session.state, halted: session.isHalted, onClose: onClose)
+        HStack(spacing: Theme.iconGap) {
+            CloseableIcon(session: session, onClose: onClose)
             Text(session.title)
                 .font(Theme.title)
-                .foregroundStyle(session.isHalted || session.state == .ended ? Theme.text2 : Color.primary)
+                .foregroundStyle(ink.opacity(session.isHalted || session.state == .ended ? 0.7 : 1))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("\(session.title), \(session.key.source.isCodex ? "Codex" : "Claude Code")\(session.key.source.isCloud ? ", cloud" : "")")
             HStack(spacing: 4) {
                 statusText
                     .font(Theme.status)
-                    .foregroundStyle(Theme.text2)
+                    .foregroundStyle(ink.opacity(0.7))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if session.state == .ended {
@@ -49,7 +51,7 @@ struct SessionRow: View {
             .contentShape(.rect)
             .onHover(perform: onStatusHover)
         }
-        .padding(.leading, 7.5)
+        .padding(.leading, Theme.rowLeading)
         .padding(.trailing, 6)
         .frame(height: Theme.rowHeight)
         .background {
@@ -65,6 +67,8 @@ struct SessionRow: View {
 }
 
 extension SessionRow {
+    private var ink: Color { Theme.ink(session.key.source) }
+
     /// The status, with a live countdown on a row stopped by a used-up limit.
     @ViewBuilder var statusText: some View {
         if session.isHalted, session.halt == .usageLimit, let reset = limitResetsAt {
@@ -79,10 +83,9 @@ extension SessionRow {
     }
 }
 
-/// The row's state dot; under the pointer it becomes an × that closes the row.
-struct CloseableDot: View {
-    let state: SessionState
-    var halted = false
+/// The row's icon; under the pointer it becomes an × that closes the row.
+struct CloseableIcon: View {
+    let session: Session
     let onClose: () -> Void
     @State private var hovering = false
     @Environment(\.isMeasuringCopy) private var measuring
@@ -95,10 +98,10 @@ struct CloseableDot: View {
                     .foregroundStyle(Theme.text2)
                     .transition(.opacity)
             } else {
-                StatusDot(state: state, halted: halted)
+                SessionIcon(source: session.key.source, state: session.state, halted: session.isHalted)
             }
         }
-        .frame(width: 14, height: Theme.rowHeight)
+        .frame(width: Theme.iconSize, height: Theme.rowHeight)
         .contentShape(.rect)
         .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hovering = inside } }
         .onTapGesture(perform: onClose)

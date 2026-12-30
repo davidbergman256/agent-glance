@@ -18,7 +18,7 @@ final class SessionFocuser {
     /// Opens the session as well as it can and says what happened (`FocusOutcome.notice` is
     /// the honest notice for a click). Gives up checking after ~1.5 s.
     func open(_ session: Session) async -> FocusOutcome {
-        if session.key.source == .cloud { return openCloud(session) }
+        if session.key.source.isCloud { return openCloud(session) }
         let source = session.key.source
         let localId = source == .claude ? await claudeLocalId(session.key.id) : nil
         let link = DeepLinks.url(for: session, claudeLocalId: localId)
@@ -80,20 +80,20 @@ final class SessionFocuser {
             return matched && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == DeepLinks.bundleId(.claude)
         case .codex:
             return codexWindowMatches(session)
-        case .cloud:
-            return false  // the Claude app keeps no focus record for cloud sessions
+        case .cloud, .codexCloud:
+            return false  // no focus record for cloud sessions
         }
     }
 
-    /// Cloud sessions: open in the Claude app when it is installed, else on claude.ai. The link
-    /// is exact, but the Claude app keeps no focus record for cloud sessions to check it by.
+    /// Cloud sessions: open in their app when it is installed, else on the web. The link is
+    /// exact, but there is no focus record for cloud sessions to check it by.
     @discardableResult
     func openCloud(_ session: Session) -> FocusOutcome {
-        let appInstalled = Self.isInstalled(.cloud)
+        let appInstalled = Self.isInstalled(session.key.source)
         if appInstalled, let url = DeepLinks.url(for: session, claudeLocalId: nil), NSWorkspace.shared.open(url) {
-            return .opened(app: "Claude")
+            return .opened(app: session.key.source.isCodex ? "Codex" : "Claude")
         }
-        if let url = DeepLinks.webURL(cloudId: session.key.id), NSWorkspace.shared.open(url) {
+        if let url = DeepLinks.webURL(for: session.key), NSWorkspace.shared.open(url) {
             return .opened(app: "your browser")
         }
         return .hostNotFound
