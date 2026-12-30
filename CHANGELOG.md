@@ -18,6 +18,7 @@ First public release.
 
 ### Changed
 
+- Codex rows show what Codex is doing and turn yellow when it asks a question, read from its session log even when its hooks don't run.
 - Hooks run a stable helper copy in `~/Library/Application Support/AgentGlance/bin`: moving, updating or trashing the app no longer breaks them.
 - The hook installer keeps your hook order, skips no-op writes, follows symlinks, makes a backup first, and refuses files it can't read or parse.
 - Terminal-hosted sessions (including the Codex CLI) bring their terminal forward; dictation to them is copied for pasting.

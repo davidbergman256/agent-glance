@@ -77,6 +77,69 @@ struct CodexRolloutsTests {
         }
     }
 
+    func item(_ seconds: Int, _ item: String) -> Data {
+        line("item_completed", seconds, extra: #","item":"# + item)
+    }
+    func questionCall(_ seconds: Int, call: String) -> Data {
+        let timestamp = now.addingTimeInterval(Double(seconds)).ISO8601Format()
+        let entry = #"{"timestamp":"\#(timestamp)","type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","call_id":"\#(call)","encrypted_content":"gAAA"}}"#
+        return Data((entry + "\n").utf8)
+    }
+
+    /// The Codex app runs no hooks: progress and questions come from its log alone.
+    @Test func progressAndQuestionsFromTheLog() throws {
+        try withRollout { writer, file in
+            var reader = CodexRollouts()
+            @MainActor func poll() { store.syncCodex(reader.scan(writers: [writer], inspected: [writer.pid]), now: now) }
+            try file.write(contentsOf: line("task_started", 0)
+                + item(1, #"{"type":"CommandExecution","parsed_cmd":[{"type":"read","name":"Gate.swift"}]}"#))
+            poll()
+            #expect(store.sessions.first?.status == "Reading Gate.swift")
+            try file.write(contentsOf: item(2, #"{"type":"FileChange","changes":{"/x/a.swift":{},"/x/b.swift":{}}}"#))
+            poll()
+            #expect(store.sessions.first?.status == "Editing a.swift and 1 more")
+
+            // Asked mid-turn: yellow at once, and still yellow when the turn ends.
+            try file.write(contentsOf: questionCall(3, call: "call_q1")
+                + item(3, #"{"type":"AgentMessage","id":"call_q1","content":[{"type":"Text","text":"Czech or English?"}]}"#)
+                + item(4, #"{"type":"McpToolCall","appName":"Search Service"}"#))
+            poll()
+            #expect(store.sessions.first?.state == .question)
+            #expect(store.sessions.first?.status == "Asking: Czech or English?")
+            try file.write(contentsOf: line("task_complete", 5))
+            poll()
+            #expect(store.sessions.first?.state == .question)
+
+            // Answered in a new turn: working, then done.
+            try file.write(contentsOf: line("task_started", 6) + item(7, #"{"type":"UserMessage","content":[]}"#))
+            poll()
+            #expect(store.sessions.first?.state == .working)
+            try file.write(contentsOf: line("task_complete", 8))
+            poll()
+            #expect(store.sessions.first?.status == "Done")
+
+            // Answered mid-turn (an ordinary message is not a question).
+            try file.write(contentsOf: line("task_started", 9) + questionCall(10, call: "call_q2")
+                + item(10, #"{"type":"AgentMessage","id":"call_q2","content":[{"type":"Text","text":"Which PIN?"}]}"#))
+            poll()
+            #expect(store.sessions.first?.state == .question)
+            try file.write(contentsOf: item(11, #"{"type":"UserMessage","content":[]}"#)
+                + item(12, #"{"type":"AgentMessage","id":"msg_1","content":[{"type":"Text","text":"Thanks."}]}"#))
+            poll()
+            #expect(store.sessions.first?.state == .working)
+            #expect(store.sessions.first?.status == "Thinking")
+
+            // Asked and answered between two polls, then the turn ended: done, not yellow.
+            try file.write(contentsOf: questionCall(13, call: "call_q3")
+                + item(13, #"{"type":"AgentMessage","id":"call_q3","content":[{"type":"Text","text":"OK?"}]}"#))
+            poll()
+            #expect(store.sessions.first?.state == .question)
+            try file.write(contentsOf: item(14, #"{"type":"UserMessage","content":[]}"#) + line("task_complete", 15))
+            poll()
+            #expect(store.sessions.first?.status == "Done")
+        }
+    }
+
     @Test func noHistoricalRowsOrSubagentsAndCanJoinLongTurn() throws {
         try withRollout { writer, file in
             var reader = CodexRollouts()

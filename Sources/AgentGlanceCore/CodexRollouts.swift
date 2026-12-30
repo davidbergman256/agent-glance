@@ -19,6 +19,10 @@ public struct CodexRollouts: Sendable {
         /// A whole turn can fit between polls. Preserve its start so a completed
         /// retry clears an old error or question even if we never saw it working.
         var startedAt: Date?
+        /// What the turn did last, in the words a Claude row uses ("Running command").
+        var status: String? = nil
+        /// A question Codex asked and you haven't answered yet (its text).
+        var question: String? = nil
     }
 
     public struct Snapshot: Sendable {
@@ -93,6 +97,10 @@ public struct CodexRollouts: Sendable {
         let id: String?
         var offset: UInt64 = 0
         var latest: Activity?
+        /// Call ids of question tools seen, so their message can be told apart.
+        var questionCalls: Set<String> = []
+        var question: String?
+        var status: String?
 
         init?(path: String) {
             guard let file = FileHandle(forReadingAtPath: path) else { return nil }
@@ -124,17 +132,85 @@ public struct CodexRollouts: Sendable {
         }
 
         mutating func consume(_ line: Data, writer: Writer) {
-            guard let id, line.prefix(128).range(of: Data(#""event_msg""#.utf8)) != nil,
+            guard let id else { return }
+            let head = line.prefix(160)
+            // A question tool's call (its arguments may be encrypted; its call id isn't).
+            if head.range(of: Data(#""response_item""#.utf8)) != nil {
+                guard line.range(of: Data("request_user_input".utf8)) != nil,
+                      let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                      let payload = entry["payload"] as? [String: Any], payload["type"] as? String == "function_call",
+                      let name = payload["name"] as? String, Self.questionTools.contains(name),
+                      let call = payload["call_id"] as? String else { return }
+                if questionCalls.count > 64 { questionCalls.removeAll() }
+                questionCalls.insert(call)
+                return
+            }
+            guard head.range(of: Data(#""event_msg""#.utf8)) != nil,
                   let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   entry["type"] as? String == "event_msg", let payload = entry["payload"] as? [String: Any],
                   let stamp = entry["timestamp"] as? String, let date = ISODate.parse(stamp) else { return }
             if let state = TranscriptSignals.codexTurnState(payload) {
+                if state == .unknown {
+                    // A new turn: whatever was asked before has been answered.
+                    question = nil
+                    status = "Thinking"
+                }
                 latest = Activity(id: id, writer: writer, date: date, state: state,
-                                  startedAt: state == .unknown ? date : latest?.startedAt)
-            } else if latest == nil, payload["type"] as? String == "item_completed" {
+                                  startedAt: state == .unknown ? date : latest?.startedAt,
+                                  status: status, question: question)
+            } else if payload["type"] as? String == "item_completed", latest == nil || latest?.state == .unknown {
+                let item = payload["item"] as? [String: Any] ?? [:]
+                let type = item["type"] as? String
+                if type == "UserMessage" {
+                    question = nil  // the answer, or a new instruction mid-turn
+                } else if type == "AgentMessage", let call = item["id"] as? String, questionCalls.contains(call) {
+                    question = Self.text(of: item) ?? "Waiting for your answer"
+                }
+                if let label = Self.status(of: item) { status = label }
                 // A long turn's start can be outside the initial tail. An item is
                 // progress within a turn, never completion of the whole turn.
-                latest = Activity(id: id, writer: writer, date: date, state: .unknown)
+                latest = Activity(id: id, writer: writer, date: date, state: .unknown,
+                                  startedAt: latest?.startedAt, status: status, question: question)
+            }
+        }
+
+        static let questionTools: Set<String> = ["request_user_input", "request_user_input_async"]
+
+        /// The text of an `AgentMessage` item.
+        static func text(of item: [String: Any]) -> String? {
+            let parts = item["content"] as? [[String: Any]] ?? []
+            let text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
+
+        /// A finished item as a row status, worded like a Claude row's.
+        static func status(of item: [String: Any]) -> String? {
+            switch item["type"] as? String {
+            case "CommandExecution":
+                let parsed = (item["parsed_cmd"] as? [[String: Any]])?.first
+                switch parsed?["type"] as? String {
+                case "read":
+                    if let name = parsed?["name"] as? String, !name.isEmpty { return "Reading \(name)" }
+                    return "Reading files"
+                case "search": return "Searching files"
+                case "list_files": return "Listing files"
+                default: return "Running command"
+                }
+            case "FileChange":
+                let paths = (item["changes"] as? [String: Any])?.keys.sorted() ?? []
+                guard let first = paths.first else { return "Editing files" }
+                let name = URL(fileURLWithPath: first).lastPathComponent
+                return paths.count == 1 ? "Editing \(name)" : "Editing \(name) and \(paths.count - 1) more"
+            case "McpToolCall":
+                let app = (item["appName"] as? String) ?? (item["server"] as? String)
+                return app.map { "Using \($0)" } ?? "Using a tool"
+            case "Extension":
+                return (item["kind"] as? String)?.hasPrefix("web.") == true ? "Searching the web" : "Using a tool"
+            case "ImageView": return "Viewing an image"
+            case "ContextCompaction": return "Compacting context"
+            case "Reasoning", "AgentMessage", "UserMessage": return "Thinking"
+            default: return nil
             }
         }
     }

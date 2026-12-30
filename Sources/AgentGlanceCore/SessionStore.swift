@@ -377,6 +377,18 @@ public final class SessionStore {
 
     /// Merge by thread ID. Hooks carry richer detail, so only a newer turn boundary
     /// may change the state. Merely finding the same open file isn't a new event.
+    /// A question Codex asked, read from its log: yellow until you answer.
+    static func askFromRollout(_ row: inout Session, _ question: String, at date: Date) {
+        let status = truncate("Asking: " + question)
+        guard row.state != .question || row.status != status else { return }
+        row.state = .question
+        row.status = status
+        row.detail = question
+        row.awaitingAnswer = true
+        row.halt = nil
+        row.updatedAt = date
+    }
+
     public func syncCodex(_ snapshot: CodexRollouts.Snapshot, now: Date) {
         for event in snapshot.activity {
             let key = SessionKey(source: .codex, id: event.id)
@@ -399,8 +411,26 @@ public final class SessionStore {
                 switch event.state {
                 case .unknown:
                     if existing == nil { row.turnStartedAt = event.date }
+                    if let question = event.question {
+                        Self.askFromRollout(&row, question, at: event.date)
+                    } else if row.state == .question, row.awaitingAnswer, row.pendingAsk == nil {
+                        // Answered (the log says so; hooks would have left a pending ask).
+                        row.state = .working
+                        row.status = event.status ?? "Thinking"
+                        row.detail = nil
+                        row.awaitingAnswer = false
+                        row.updatedAt = event.date
+                    } else if row.state == .working, let status = event.status, status != row.status, row.runningAgents == 0 {
+                        row.status = Self.truncate(status)
+                        row.updatedAt = event.date
+                    }
                 case .ended:
-                    if !row.state.needsUser && !row.isHalted { Self.completeTurn(&row, now: event.date) }
+                    let answeredInLog = row.state == .question && row.awaitingAnswer && row.pendingAsk == nil
+                    if let question = event.question {
+                        Self.askFromRollout(&row, question, at: event.date)
+                    } else if answeredInLog || (!row.state.needsUser && !row.isHalted) {
+                        Self.completeTurn(&row, now: event.date)
+                    }
                 case .interrupted: row.finish("Stopped", at: event.date)
                 case .usageLimit(let message):
                     row.finish(Halt.usageLimit.status, halt: .usageLimit, detail: message, at: event.date)
