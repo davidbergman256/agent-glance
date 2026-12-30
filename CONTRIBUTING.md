@@ -12,7 +12,7 @@ scripts/bundle.sh [--install]      # build/sign "build/Agent Glance.app" [copy t
 UNIVERSAL=1 scripts/bundle.sh      # arm64 + x86_64
 ```
 
-Signing identity order: `$SIGN_IDENTITY`, Developer ID, a cert named "Agent Glance Dev", then ad hoc. Ad hoc changes every build, so macOS drops the Accessibility/Microphone grants; a self-signed "Agent Glance Dev" code-signing cert avoids that.
+Signing identity order: `$SIGN_IDENTITY`, Developer ID, a cert named "Agent Glance Dev", then ad hoc. Ad hoc changes every build, so macOS drops the Accessibility grant; a self-signed "Agent Glance Dev" code-signing cert avoids that.
 
 CI runs tests and a universal bundle on pushes to `main` and on PRs. Keep the build warning-free (not enforced by CI).
 

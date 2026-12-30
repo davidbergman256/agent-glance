@@ -7,7 +7,6 @@ In scope:
 - the event socket (`~/Library/Application Support/AgentGlance/events.sock`, folder 0700)
 - the hook entries and the helper they run (injection, replacement, damage to the user's own hooks)
 - login handling: read without consent, written anywhere, or sent to a host other than its issuer
-- dictated text landing outside the verified session, or clipboard leaks
 - private data in Copy Debug Info
 - the update check being redirected
 

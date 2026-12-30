@@ -29,18 +29,16 @@ public enum FocusOutcome: Equatable, Sendable {
         case .ended: "This session has ended, and Agent Glance can't find where it ran."
         }
     }
+}
 
-    /// For dictated text that was copied instead of typed because the session couldn't be verified.
-    /// Nil only for `.verified`, where `DeliveryPlan` decides.
-    public func copiedNotice(title: String) -> String? {
-        switch self {
-        case .verified: nil
-        case .opened(let app): "Opened it in \(app). Text copied: paste it there."
-        case .unconfirmed: "Couldn't reach \(title). Text copied."
-        case .host(let app): "Opened \(app); Agent Glance can't pick the tab. Text copied: paste it there."
-        case .hostNotFound: "This session runs in a terminal Agent Glance can't find. Text copied."
-        case .ended: "This session has ended. Text copied."
-        }
+/// Whether the window in front shows a given Codex thread.
+public enum CodexWindow {
+    /// Only a named thread can be matched. A generic app title or a stand-in from the first
+    /// prompt doesn't identify the thread.
+    public static func matches(_ window: String?, session: Session) -> Bool {
+        guard session.key.source == .codex, session.titleIsFinal, !session.title.isEmpty,
+              let title = window?.trimmingCharacters(in: .whitespacesAndNewlines), title != "Codex" else { return false }
+        return title == session.title || title == session.title + " — Codex" || title == "Codex — " + session.title
     }
 }
 
@@ -73,7 +71,7 @@ public enum FocusRoute: Equatable, Sendable {
     ///   - host: the first regular app above the session's live process, if any.
     ///
     /// A session whose live process sits in a terminal or editor goes there even when its app
-    /// could show it: that is where the person is working, and where typed text belongs.
+    /// could show it: that is where the person is working.
     public static func choose(hasDeepLink: Bool, appInstalled: Bool, host: Host?, process: Process) -> FocusRoute {
         if host == .other { return .activateHost }
         if hasDeepLink && appInstalled { return .deepLink }

@@ -25,12 +25,6 @@ public final class SessionStore {
 
     public var showsSectionHeadings: Bool { Set(sessions.map(\.key.source)).count > 1 }
 
-    /// The session the pill's mic should dictate into.
-    public var mostRecentAttention: Session? {
-        sessions.filter(\.state.needsUser).max { $0.updatedAt < $1.updatedAt }
-            ?? sessions.filter { $0.state != .ended }.max { $0.updatedAt < $1.updatedAt }
-    }
-
     public var snapshot: Persistence.Snapshot {
         Persistence.Snapshot(bootTime: Persistence.bootTime(), sessions: sessions, dismissedCloud: dismissedCloud,
                              cloudSince: cloudSince, dismissedCodex: dismissedCodex)

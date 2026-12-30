@@ -37,7 +37,7 @@ PRODUCTS="AgentGlance agent-glance-hook"
 # Chosen first, so a --release build without one fails before spending minutes compiling.
 # Order: what the caller asked for; a Developer ID (the only kind Gatekeeper accepts from
 # strangers); the author's local self-signed "Agent Glance Dev" (a stable identity keeps the
-# Accessibility and Microphone grants across rebuilds, which ad hoc signing loses every time);
+# Accessibility grant across rebuilds, which ad hoc signing loses every time);
 # ad hoc. The self-signed certificate isn't trusted, so it only shows up without -v.
 #
 # An identity found here is passed to codesign by its SHA-1, not its name: after a certificate
@@ -80,7 +80,7 @@ if [ "$RELEASE" = 1 ] && [ "$IDENTITY" = "-" ]; then
     cat >&2 <<'MSG'
 bundle.sh: --release refuses to sign ad hoc.
 An ad hoc signature names no developer: it can't be notarized, Gatekeeper warns about it as
-unidentified, and macOS forgets the user's Accessibility and Microphone grants on every update.
+unidentified, and macOS forgets the user's Accessibility grant on every update.
 Install a "Developer ID Application" certificate in the keychain, or set SIGN_IDENTITY to one.
 MSG
     exit 1
@@ -152,18 +152,16 @@ fi
 # Inside out and without --deep: the hook is signed on its own first (it is also copied out
 # of the bundle and run from Application Support, so it needs a signature and identifier of
 # its own), then the app, which seals the hook in. Hardened runtime always, as notarization
-# requires; the app's only entitlement is the microphone, which hardened runtime otherwise
-# blocks. Extended attributes are cleared because codesign rejects some of them.
+# requires; the app needs no entitlements. Extended attributes are cleared because codesign rejects some of them.
 if [ "$IS_DEVELOPER_ID" = 1 ]; then TIMESTAMP="--timestamp"; else TIMESTAMP="--timestamp=none"; fi
 xattr -cr "$APP" 2>/dev/null || true
 codesign --force --sign "$IDENTITY" --options runtime "$TIMESTAMP" \
     --identifier com.agentglance.hook "$APP/Contents/MacOS/agent-glance-hook"
-codesign --force --sign "$IDENTITY" --options runtime "$TIMESTAMP" \
-    --entitlements Resources/AgentGlance.entitlements "$APP"
+codesign --force --sign "$IDENTITY" --options runtime "$TIMESTAMP" "$APP"
 codesign --verify --strict --deep "$APP"
 
 if [ "$IDENTITY" = "-" ]; then
-    echo "signed ad hoc (macOS forgets Accessibility and Microphone grants on every rebuild)"
+    echo "signed ad hoc (macOS forgets the Accessibility grant on every rebuild)"
 else
     if [ "$IDENTITY_NAME" = "$IDENTITY" ]; then
         echo "signed with: $IDENTITY"

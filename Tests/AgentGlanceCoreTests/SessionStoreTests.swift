@@ -121,7 +121,6 @@ struct SessionStoreTests {
         #expect(store.sessions[0].status == "Ended")
         #expect(store.sessions[0].pid == nil)
         #expect(store.nextAttention(after: nil) == nil)
-        #expect(store.mostRecentAttention == nil)
     }
 
     @Test func sameIdDifferentSourceAreTwoRows() throws {
@@ -173,21 +172,6 @@ struct SessionStoreTests {
         #expect(store.showsSectionHeadings == false)
         store.apply(try event("UserPromptSubmit", source: .codex, session: "b"), now: t0)
         #expect(store.showsSectionHeadings == true)
-    }
-
-    @Test func mostRecentAttentionPicksLatestRedOrYellow() throws {
-        store.apply(try event("UserPromptSubmit", session: "w"), now: t0.addingTimeInterval(30))
-        store.apply(try event("PreToolUse", session: "q", tool: "AskUserQuestion",
-                              input: ["questions": [["question": "?"]]]), now: t0.addingTimeInterval(10))
-        store.apply(try event("PermissionRequest", session: "p", tool: "Bash", input: ["command": "x"]),
-                    now: t0.addingTimeInterval(20))
-        #expect(store.mostRecentAttention?.key.id == "p")
-    }
-
-    @Test func mostRecentAttentionFallsBackToLatestUpdated() throws {
-        store.apply(try event("UserPromptSubmit", session: "a"), now: t0)
-        store.apply(try event("UserPromptSubmit", session: "b"), now: t0.addingTimeInterval(5))
-        #expect(store.mostRecentAttention?.key.id == "b")
     }
 
     @Test func titleBeforeLookupIsThePrompt() throws {

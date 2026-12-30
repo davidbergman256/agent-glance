@@ -3,7 +3,7 @@ import AppKit
 import ApplicationServices
 
 /// Brings a session to the front with its deep link, then checks it really is the one showing.
-/// The check is what makes dictation safe: text is only ever typed into a verified session.
+/// The check lets a notice say honestly when it might not be.
 ///
 /// A session with no link (a Claude Code CLI session the Claude app doesn't hold) or whose app
 /// isn't installed is found through its process instead: the first regular app above it
@@ -42,12 +42,6 @@ final class SessionFocuser {
         case .deepLink:
             return .hostNotFound  // unreachable: handled above
         }
-    }
-
-    /// Opens the session and returns true once it is verified frontmost. Prefer `open(_:)`,
-    /// which also says what happened when it isn't.
-    func focus(_ session: Session) async -> Bool {
-        await open(session) == .verified
     }
 
     /// Why ⌘-click can't pop this session out of the Claude app, or nil when it can try: only
@@ -156,6 +150,6 @@ final class SessionFocuser {
               let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return false }
         var title: CFTypeRef?
         AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title)
-        return DeliveryPlan.codexWindowMatches(title as? String, session: session)
+        return CodexWindow.matches(title as? String, session: session)
     }
 }

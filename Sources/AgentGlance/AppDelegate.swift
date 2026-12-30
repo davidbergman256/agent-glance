@@ -168,7 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 alert.addButton(withTitle: "Copy Command")
                 alert.addButton(withTitle: "Cancel")
                 NSApp.activate()
-                if alert.runModal() == .alertFirstButtonReturn { MessageSender.copy(command) }
+                if alert.runModal() == .alertFirstButtonReturn { Clipboard.copy(command) }
             } else if session.key.source == .cloud, outcome == .hostNotFound {
                 model.showNotice("Couldn’t open this cloud session in Claude or your browser.")
             } else if let notice = outcome.notice {

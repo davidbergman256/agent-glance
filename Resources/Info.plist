@@ -30,10 +30,6 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 David Bergman. MIT License.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Dictate replies to your agent sessions.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Turn your dictation into text on this Mac.</string>
 	<key>AGRepository</key>
 	<string>davidbergman256/agent-glance</string>
 	<key>AGGitCommit</key>

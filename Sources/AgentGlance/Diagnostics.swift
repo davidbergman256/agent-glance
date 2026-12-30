@@ -43,7 +43,7 @@ extension AppDelegate {
     }
 
     func copyDebugInfo() {
-        MessageSender.copy(debugInfo().text)
+        Clipboard.copy(debugInfo().text)
         announce("Debug info copied. It holds no session titles, prompts or logins.")
     }
 
